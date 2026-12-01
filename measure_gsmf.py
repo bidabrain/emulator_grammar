@@ -436,13 +436,9 @@ def measure_runs(args, read_fof_catalog=None, read_galaxy_catalog=None,
         # histogram_for_error together with log_dependent -- swiftemulator leaves the
         # values linear in that path (swift.py:155 is skipped), giving log errors on
         # linear values. The 'histogram' line is kept only for reference.
-        print("\nNext: train the emulator, e.g.")
-        print("  from swiftemulator.io.swift import load_pipeline_outputs")
-        print(f"  values, units = load_pipeline_outputs(")
-        print(f"      filenames={{rid: '{out_dirs[0]}/run_'+str(rid)+'.yml' for rid in ...}},")
-        print(f"      scaling_relations=['{args.scaling_name}'],")
-        print(f"      log_independent=['{args.scaling_name}'], log_dependent=['{args.scaling_name}'],")
-        print(f"      sanitize_output=True)")
+        print("\nNext (Stage 5): train the emulator and calibrate, e.g.")
+        print(f"  PYTHONPATH=. python calibrate_gsmf.py --design {args.design} \\")
+        print(f"      --measured-dir {out_dirs[0]} --out-dir calibration/{out_dirs[0].name}")
 
 
 if __name__ == "__main__":

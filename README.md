@@ -25,10 +25,41 @@ the same emulator method as COLIBRE (Chaikin et al. 2026) / FLAMINGO
 (Kugel et al. 2023). Full details in [`GSMF_CALIBRATION.md`](GSMF_CALIBRATION.md).
 
 ```
-design_gsmf.py  ->  setup_runs.py  ->  SWIFT  ->  pgalf  ->  measure_gsmf.py  ->  train + calibrate
- Latin hypercube    per-run dirs       48 sims   galaxy      catalogue -> GSMF    GP emulator ->
- 48 x run_X.yml     + sbatch                      catalogue   emulator YAML        fit to obs GSMF
+design_gsmf.py  ->  setup_runs.py  ->  SWIFT  ->  run_pgalf_gsmf.sbatch  ->  measure_gsmf.py  ->  calibrate_gsmf.py
+ Latin hypercube    per-run dirs       48 sims   PGalF on z=0 snapshot       catalogue -> GSMF     GP emulator, penalty
+ 48 x run_X.yml     + sbatch                      (or HBT-HERONS)             emulator YAML         scan + MCMC vs obs
 ```
+
+Parameter names, ranges and log-sampling live in `gsmf_parameters.py`, shared by
+Stage 1 and Stage 5.
+
+### Quick start on the grammar cluster
+
+```bash
+cd /gpfs/dbi224/swift_eagle_flamingo/calibration/emulator_grammar
+# 1. design (ONCE: re-running re-samples and overwrites design_gsmf/)
+PYTHONPATH=. python design_gsmf.py templet.yml
+# 2. set up + run SWIFT for every run_X.yml (setup_runs.py, Stage 2 below);
+#    wait until every run has its z=0 snapshot (same number, e.g. flamingo_0274.hdf5)
+# 3. galaxy finder, one array task per run (PGalF, all 4 stages, last snapshot)
+sbatch --array=0-47 run_pgalf_gsmf.sbatch
+# 4. GSMF per run and aperture (a few seconds per run, login node is fine)
+python measure_gsmf.py --pgalf-repo /home/dbi224/opt/pgalf_swift \
+    --root-template "/gpfs/dbi224/swift_eagle_flamingo/pgalf/gsmf_runs/run_{id}" \
+    --snapshot 274 --design design_gsmf/design_parameters.json \
+    --out-dir gsmf_measured --aperture-kpc 0 50
+# 5. emulator + calibration for one aperture
+OMP_NUM_THREADS=4 PYTHONPATH=. python calibrate_gsmf.py \
+    --design design_gsmf/design_parameters.json \
+    --measured-dir gsmf_measured/ap_50kpc --out-dir calibration/ap_50kpc
+# -> calibration/ap_50kpc/summary.json, calibration.png, mcmc_corner.png,
+#    bestfit_mcmc_median.yml (a SWIFT parameter file to verify the best fit)
+```
+
+Check `loo_rms_dex` in `summary.json` (leave-one-out error of the emulator)
+before trusting the calibration. A test of the whole chain on the 6-point Zdep
+pilot (`SUFFIX=_Zdep`, 5 runs at z=0) runs end to end; with so few runs it only
+validates the code.
 
 The 6 calibrated knobs (see `design_gsmf.py`): `SNII_f_kinetic`, `SNII_delta_T_K`,
 `SNII_energy_fraction_min/max`, `SNII_energy_fraction_P_pivot_K_p_cm3`,
@@ -103,11 +134,25 @@ cd /scratch/gsmf_runs
 for d in run_*/; do grep -q 'swift_mpi.*-r.*flamingo.yml' "$d/mpirun.sbatch" || sed -i 's#\(swift_mpi.*\) flamingo.yml#\1 -r flamingo.yml#' "$d/mpirun.sbatch"; ( cd "$d" && sbatch mpirun.sbatch ); done
 ```
 
-**Stage 3 — run the galaxy finder** (pgalf, on the cluster)
+**Stage 3 — run the galaxy finder** (`run_pgalf_gsmf.sbatch`, on the cluster)
 
 For each run's z=0 snapshot run pgalf to get a galaxy catalogue
 (`FoF_Data/FoF.<NNNNN>/GALCATALOG.LIST.<NNNNN>`). The catalogue is in little-h
-units (Msun/h, Mpc/h).
+units (Msun/h, Mpc/h). `run_pgalf_gsmf.sbatch` does this as a job array (one
+run per task, 4 ranks, 64 GB, ~30 min): it takes the last `flamingo_XXXX.hdf5`
+in `$RUNS_DIR/run_<id><SUFFIX>` and writes to `$PGALF_OUT/run_<id><SUFFIX>`.
+
+```bash
+sbatch --array=0-47 run_pgalf_gsmf.sbatch                            # gsmf_runs/run_X
+sbatch --array=0-5 --export=ALL,SUFFIX=_Zdep run_pgalf_gsmf.sbatch   # gsmf_runs/run_X_Zdep
+```
+
+> **Use pgalf_swift ≥ `6921243`.** Earlier gfind had an off-by-one in the
+> nearest-neighbour insert of `Find_Near` (`nnost.c`): every FoF halo with
+> < 10^5 particles got the wrong 32 neighbours, and multi-peak halos were
+> dropped entirely (18% of the FoF stellar mass at z=0 in a 25 Mpc test box,
+> GSMF ~0.15 dex low at 10^8.5–10.5). Old catalogues only need
+> `run_pgalf.sh -S gfind,galcenter`.
 
 > **Use pgalf_swift_grammar ≥ `2570de6` (rebuild NewDD).** SWIFT snapshots
 > store lengths/masses without h and keep h in `/Cosmology/h`; older NewDD
@@ -184,11 +229,31 @@ bound particle (`--center mostbound`, default) or the bound centre of mass
 (`--center com`). The little-h check is not needed (HBT reads h and units from
 the SWIFT metadata). Keep the two finders' outputs in separate `--out-dir`s.
 
-**Stage 5 — train the emulator and calibrate** (to be written)
+**Stage 5 — train the emulator and calibrate** (`calibrate_gsmf.py`)
 
-Load `design_parameters.json` + `gsmf_measured/*.yml`, train a Gaussian process
-emulator, then fit to an observed z=0 GSMF (Driver+2022 / Baldry+2012) via an
-L2 penalty / MCMC. See the skeleton in [`GSMF_CALIBRATION.md`](GSMF_CALIBRATION.md).
+```bash
+OMP_NUM_THREADS=4 PYTHONPATH=. python calibrate_gsmf.py \
+    --design design_gsmf/design_parameters.json \
+    --measured-dir gsmf_measured/ap_50kpc --out-dir calibration/ap_50kpc
+```
+
+1. Loads every run with a GSMF file (bins with one galaxy are dropped) and keeps
+   the bins inside `--fit-range` (default log10 M* = 8.5–11.0 Msun).
+2. Trains swiftemulator's `GaussianProcessEmulator` on log10 φ(log10 M*, θ) with
+   a mean model (`--mean-model auto`: linear with ≥ 12 runs, otherwise a
+   constant) and runs a leave-one-out cross-check.
+3. Penalty scan: `--n-scan` uniform points in the prior box, capped L2 penalty
+   `min(((obs − model)/offset)², 1)` against Driver+2022 (converted from H0=70
+   to `--hubble`), offset `--penalty-offset` (0.2 dex).
+4. emcee MCMC with flat priors and a Gaussian likelihood (emulator variance +
+   `--obs-sigma`², 0.1 dex), started at the best penalty point.
+
+Outputs: `summary.json` (runs used, LOO rms, best penalty point and MCMC
+16/50/84 %, in sampling space and as SWIFT values), `penalty_scan_top.csv`,
+`loo_crosscheck.csv`, `mcmc_chain.npz`, `bestfit_penalty.yml` /
+`bestfit_mcmc_median.yml` (`--base-yml` with the 6 keys set) and the figures
+`gsmf_training.png`, `loo_crosscheck.png`, `calibration.png`, `mcmc_corner.png`.
+Details and caveats: [`GSMF_CALIBRATION.md`](GSMF_CALIBRATION.md).
 
 **Diagnostic — cosmic star-formation history** (`plot_sfh.py`)
 
