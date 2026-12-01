@@ -175,8 +175,8 @@ EAGLEEntropyFloor:
 
 # EAGLE feedback model
 EAGLEFeedback:
-  SNII_f_kinetic:                       0.3           # ← 新增:动能占比(0=纯热,1=纯动能)
-  SNII_delta_T_K:                       3502786.824128497      # ← 热通道 ΔT(f_kinetic<1 必须在)
+  SNII_f_kinetic:                       0.3           # ← new: kinetic fraction (0 = pure thermal, 1 = pure kinetic)
+  SNII_delta_T_K:                       3502786.824128497      # ← thermal-channel ΔT (required when f_kinetic < 1)
   use_SNII_feedback:                    1               # Global switch for SNII thermal (stochastic) feedback.
   use_SNIa_feedback:                    1               # Global switch for SNIa thermal (continuous) feedback.
   use_AGB_enrichment:                   1               # Global switch for enrichement from AGB stars.

@@ -229,6 +229,18 @@ bound particle (`--center mostbound`, default) or the bound centre of mass
 (`--center com`). The little-h check is not needed (HBT reads h and units from
 the SWIFT metadata). Keep the two finders' outputs in separate `--out-dir`s.
 
+Notes for HBT:
+- Use HBT-HERONS-GRAMMAR ≥ `456bcac`: older `grammar/read_hbt_catalog.py`
+  crashes with h5py < 3.16 ("Cannot create cython.array from NULL pointer").
+- `run_pgalf_gsmf.sbatch` runs PGalF only. For HBT, submit
+  `HBT-HERONS-GRAMMAR/grammar/hbt_grammar.sbatch` once per run with `SIM` and
+  `OUT` set to that run (HBT needs every snapshot, so it can only start once
+  the run has reached z=0).
+- On colibre_subsf at z=0 the HBT GSMF agrees with the fixed PGalF
+  (pgalf_swift ≥ `6921243`) to 0.01–0.02 dex at 10^8.5–10.5 Msun/h, and
+  matched galaxies have the same M*. Either finder can be used, but one
+  training set must use one finder throughout.
+
 **Stage 5 — train the emulator and calibrate** (`calibrate_gsmf.py`)
 
 ```bash

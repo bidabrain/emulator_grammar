@@ -1,50 +1,58 @@
-# z=0 GSMF 标定工作流 (dual-channel SN feedback + spin-jet AGN)
+# z=0 GSMF calibration workflow (dual-channel SN feedback + spin-jet AGN)
 
-用 SWIFT-Emulator 标定 SWIFT-LRD 的 6 个 feedback 参数(Table 2,ColibrePressure
-模型),目标是 25 Mpc 盒在 z=0 的 galaxy stellar mass function (GSMF)。
+Calibrates the 6 feedback parameters of SWIFT-LRD (Table 2, ColibrePressure
+model) with SWIFT-Emulator, against the z=0 galaxy stellar mass function (GSMF)
+of a 25 Mpc box.
 
-## 总览
+## Overview
 
 ```
  design_gsmf.py          SWIFT        run_pgalf_gsmf     measure_gsmf.py       calibrate_gsmf.py
 ┌──────────────┐   ┌──────────────┐   ┌──────────────┐   ┌──────────────────┐   ┌──────────────────┐
-│ Latin 超立方 │ → │ 48 次模拟     │ → │ galaxy       │ → │ catalogue → GSMF │ → │ GP emulator →    │
-│ 48×run_X.yml │   │ (每个 yml)   │   │ catalogue    │   │ emulator YAML    │   │ 对观测标定        │
+│ Latin        │ → │ 48 sims      │ → │ galaxy       │ → │ catalogue → GSMF │ → │ GP emulator →    │
+│ hypercube    │   │ (one per yml)│   │ catalogue    │   │ emulator YAML    │   │ fit to obs GSMF  │
 └──────────────┘   └──────────────┘   └──────────────┘   └──────────────────┘   └──────────────────┘
-   design_parameters.json ─────────────────────────────────────────────────────┘ (参数,log 空间)
+   design_parameters.json ─────────────────────────────────────────────────────┘ (parameters, sampling space)
 ```
 
-## 快速上手(grammar 集群,从头到尾)
+## Quick start (grammar cluster, end to end)
 
 ```bash
 cd /gpfs/dbi224/swift_eagle_flamingo/calibration/emulator_grammar
-# Stage 1  参数设计(只跑一次!重跑会重新采样并覆盖 design_gsmf/)
+# Stage 1  parameter design (run ONCE: re-running re-samples and overwrites design_gsmf/)
 PYTHONPATH=. python design_gsmf.py templet.yml
-# Stage 2  setup_runs.py 建 run 目录并提交 SWIFT;等所有 run 都输出同一个 z=0 snapshot(如 flamingo_0274.hdf5)
-# Stage 3  PGalF,每个 run 一个 array task(约 30 分钟/run)
+# Stage 2  setup_runs.py builds the run directories and submits SWIFT; wait until every
+#          run has written the same z=0 snapshot (e.g. flamingo_0274.hdf5)
+# Stage 3  PGalF, one array task per run (~30 min per run)
 sbatch --array=0-47 run_pgalf_gsmf.sbatch
-# Stage 4  每个 run、每个孔径的 GSMF(几秒/run,登录节点即可)
+# Stage 4  GSMF per run and aperture (a few seconds per run, login node is fine)
 python measure_gsmf.py --pgalf-repo /home/dbi224/opt/pgalf_swift \
     --root-template "/gpfs/dbi224/swift_eagle_flamingo/pgalf/gsmf_runs/run_{id}" \
     --snapshot 274 --design design_gsmf/design_parameters.json \
     --out-dir gsmf_measured --aperture-kpc 0 50
-# Stage 5  emulator + 标定(选一个孔径)
+# Stage 5  emulator + calibration (pick one aperture)
 OMP_NUM_THREADS=4 PYTHONPATH=. python calibrate_gsmf.py \
     --design design_gsmf/design_parameters.json \
     --measured-dir gsmf_measured/ap_50kpc --out-dir calibration/ap_50kpc
 ```
 
-看结果的顺序:
-1. `calibration/ap_50kpc/summary.json` 里的 `loo_rms_dex`(emulator 留一法误差)。它要明显小于
-   各 run 之间 GSMF 的差别、也小于 `--obs-sigma`,emulator 才可信。
-2. `gsmf_training.png`(各 run 的 GSMF 是否把观测包住)、`loo_crosscheck.png`。
-3. `calibration.png`、`mcmc_corner.png`、`summary.json` 的 `mcmc.median` / `p16` / `p84`。
-4. `bestfit_mcmc_median.yml` 是填好 6 个参数的 SWIFT 参数文件,可直接再跑一次模拟验证。
+What to look at, in order:
+1. `loo_rms_dex` in `calibration/ap_50kpc/summary.json` (leave-one-out error of
+   the emulator). It must be clearly smaller than the spread between the runs'
+   GSMFs and smaller than `--obs-sigma` for the emulator to be trusted.
+2. `gsmf_training.png` (do the runs bracket the observations?) and
+   `loo_crosscheck.png`.
+3. `calibration.png`, `mcmc_corner.png`, and `mcmc.median` / `p16` / `p84` in
+   `summary.json`.
+4. `bestfit_mcmc_median.yml` is a SWIFT parameter file with the 6 parameters
+   filled in; run it once to verify the best fit.
 
-**测试状态(2026-12-01)**:整条链在 6 点 Zdep pilot 上跑通(`SUFFIX=_Zdep`,run_4_Zdep 只到
-z=0.05 被跳过,5 个 run):Stage 3 每个 run 23–29 分钟,Stage 4 每个 run 800–1400 个星系,
-Stage 5 LOO rms 0.32 dex(offset 均值模型)。5 个点远少于 6 个参数需要的 ~48 个,这只验证代码,
-不是标定结果。Zdep pilot 的测试命令:
+**Test status (2026-12-01):** the whole chain runs end to end on the 6-point
+Zdep pilot (`SUFFIX=_Zdep`; run_4_Zdep only reached z=0.05 and is skipped, so 5
+runs). Stage 3 took 23–29 min per run, Stage 4 found 800–1400 galaxies per run,
+Stage 5 gave a LOO rms of 0.32 dex (constant mean model). Five points are far
+fewer than the ~48 needed for 6 parameters, so this validates the code only and
+is not a calibration result. Test commands for the Zdep pilot:
 
 ```bash
 sbatch --array=0-3,5 --export=ALL,SUFFIX=_Zdep run_pgalf_gsmf.sbatch
@@ -57,175 +65,205 @@ OMP_NUM_THREADS=4 PYTHONPATH=. python calibrate_gsmf.py \
 
 ---
 
-标定的 6 个参数(其余固定,定义在 `gsmf_parameters.py`):
+The 6 calibrated parameters (everything else fixed; defined in `gsmf_parameters.py`):
 
-| Table 2 符号 | yaml key                                             | 采样范围       | 采样方式 |
-|-------------|------------------------------------------------------|---------------|---------|
-| f_kin       | `EAGLEFeedback:SNII_f_kinetic`                       | [0, 1]        | 线性     |
-| ΔT_SNe      | `EAGLEFeedback:SNII_delta_T_K`                       | 10^[6.5, 8.0] | **log** |
-| f_E,min     | `EAGLEFeedback:SNII_energy_fraction_min`             | [0.05, 0.4]   | 线性     |
-| f_E,max     | `EAGLEFeedback:SNII_energy_fraction_max`             | [0.4, 8.0]    | 线性     |
-| P_pivot     | `EAGLEFeedback:SNII_energy_fraction_P_pivot_K_p_cm3` | 10^[2.5, 4.5] | **log** |
-| M_seed      | `SPINJETAGN:subgrid_seed_mass_Msun`                  | 10^[4, 6]     | **log** |
+| Table 2 symbol | yaml key                                             | range         | sampling |
+|----------------|------------------------------------------------------|---------------|----------|
+| f_kin          | `EAGLEFeedback:SNII_f_kinetic`                       | [0, 1]        | linear   |
+| ΔT_SNe         | `EAGLEFeedback:SNII_delta_T_K`                       | 10^[6.5, 8.0] | **log**  |
+| f_E,min        | `EAGLEFeedback:SNII_energy_fraction_min`             | [0.05, 0.4]   | linear   |
+| f_E,max        | `EAGLEFeedback:SNII_energy_fraction_max`             | [0.4, 10.0]   | linear   |
+| P_pivot        | `EAGLEFeedback:SNII_energy_fraction_P_pivot_K_p_cm3` | 10^[2.5, 4.5] | **log**  |
+| M_seed         | `SPINJETAGN:subgrid_seed_mass_Msun`                  | 10^[4, 6]     | **log**  |
 
-> `f_E,min` / `f_E,max` 的区间故意不重叠(···0.4] 和 [0.4···),保证每个样本
-> `f_E,min ≤ f_E,max`(ColibrePressure logistic 的要求)。
+> The `f_E,min` / `f_E,max` ranges deliberately do not overlap (···0.4] and
+> [0.4···), so every sample has `f_E,min ≤ f_E,max` (required by the
+> ColibrePressure logistic).
 
 ---
 
-## 环境准备 (一次)
+## Environment (once)
 
 ```bash
-pip install swiftemulator          # 或在本 repo: pip install -e .
-pip install "pyDOE==0.3.8"         # 注意:直接 pip install pyDOE 会装成错误的 'pydoe' 1.5.0
+pip install swiftemulator          # or, in this repo: pip install -e .
+pip install "pyDOE==0.3.8"         # note: plain `pip install pyDOE` installs the wrong 'pydoe' 1.5.0
 ```
 
-本 repo 目录本身就是 `swiftemulator` 源码。若没正式安装,运行时在命令前加
-`PYTHONPATH=.`(下文命令里的 `PYTHONPATH=.` 均可在正式安装后省略)。
+This repo is itself the `swiftemulator` source. Without a proper install, prefix
+the commands with `PYTHONPATH=.` (it can be dropped everywhere below once
+installed).
 
-训练阶段还需要 `george`、`SALib`、`corner`、`emcee`。
+Training also needs `george`, `SALib`, `corner` and `emcee`.
 
 ---
 
-## Stage 1 — 生成参数文件 (`design_gsmf.py`)
+## Stage 1 — parameter files (`design_gsmf.py`)
 
 ```bash
-cd /Volumes/Elements/scratch/emulator
+cd /gpfs/dbi224/swift_eagle_flamingo/calibration/emulator_grammar
 PYTHONPATH=. python3 design_gsmf.py [/path/to/base.yml]
 ```
 
-- base 模板默认用 `./templet.yml`,也可用参数覆盖。模板里 `SNII_energy_fraction_model`
-  必须是 `ColibrePressure`。
-- 产出到 `design_gsmf/`:
-  - `run_0.yml … run_47.yml` — 48 个 SWIFT 参数文件(base + 覆盖那 6 个 key)
-  - `design_parameters.json` — 48 组参数值(**采样空间**,log 参数存的是 log10 值)
-  - `design_gsmf_corner.png` — 采样分布图
-- 要改采样数,编辑 `design_gsmf.py` 顶部的 `number_of_simulations`;要改参数名 / 范围 /
-  log 采样,编辑 `gsmf_parameters.py`(`SPEC`、`TRANSFORMS`),Stage 5 也从这里读,两边自动一致。
+- The base template defaults to `./templet.yml` and can be overridden by the
+  argument. `SNII_energy_fraction_model` in the template must be
+  `ColibrePressure`.
+- Outputs in `design_gsmf/`:
+  - `run_0.yml … run_47.yml` — 48 SWIFT parameter files (base with the 6 keys overwritten)
+  - `design_parameters.json` — the 48 parameter sets (**sampling space**: the log parameters are stored as log10)
+  - `design_gsmf_corner.png` — sample distribution
+- To change the number of samples, edit `number_of_simulations` at the top of
+  `design_gsmf.py`. To change parameter names / ranges / log sampling, edit
+  `gsmf_parameters.py` (`SPEC`, `TRANSFORMS`); Stage 5 reads the same module,
+  so the two always agree.
 
-> ⚠ 重复运行会**重新随机采样并覆盖** `run_*.yml` 和 `design_parameters.json`。
-> 一旦开始用某批文件跑模拟,就别再跑这个脚本,否则参数和模拟对不上。
-
----
-
-## Stage 2 — 跑 SWIFT (你在集群上做)
-
-对 48 个 `run_X.yml` 各跑一次 SWIFT 到 z=0。每次模拟放在各自的输出目录,
-z=0 的 snapshot 号对所有 run 相同(由 `output_list.txt` 决定)。
+> ⚠ Re-running **re-samples and overwrites** `run_*.yml` and
+> `design_parameters.json`. Once simulations have started from a set of files,
+> do not run this script again, or parameters and simulations will no longer
+> match.
 
 ---
 
-## Stage 3 — 跑 galaxy finder (pgalf)
+## Stage 2 — run SWIFT (on the cluster)
 
-对每个 run 的 z=0 snapshot 跑 pgalf,得到 galaxy catalogue。参考
-`pgalf_swift_grammar/run_pgalf.sh` 和其中的 `*.sbatch`:
+Run SWIFT to z=0 once for each of the 48 `run_X.yml`, each in its own output
+directory. The z=0 snapshot number is the same for all runs (set by
+`output_list.txt`).
+
+---
+
+## Stage 3 — galaxy finder (pgalf)
+
+Run pgalf on each run's z=0 snapshot to get a galaxy catalogue. Single run, with
+`pgalf_swift/run_pgalf.sh`:
 
 ```bash
 ./run_pgalf.sh -i <sim_dir> -o <out_dir> -s <snap> -n 64 -N 4 -m "srun -n"
 ```
 
-产出 `<out_dir>/FoF_Data/FoF.<NNNNN>/GALCATALOG.LIST.<NNNNN>`(二进制,
-每个 galaxy 含 `mstar`,单位 Msun/h)。
+Output: `<out_dir>/FoF_Data/FoF.<NNNNN>/GALCATALOG.LIST.<NNNNN>` (binary; each
+galaxy has `mstar` in Msun/h).
 
-**批量跑(推荐)**:`run_pgalf_gsmf.sbatch` 每个 array task 处理一个 run,自动取该 run 目录里
-最后一个 `flamingo_XXXX.hdf5`,跑 PGalF 全部 4 步,输出到 `$PGALF_OUT/run_<id><SUFFIX>/`:
+**Batch (recommended):** `run_pgalf_gsmf.sbatch` handles one run per array task.
+It takes the last `flamingo_XXXX.hdf5` in the run directory, runs all 4 PGalF
+stages and writes to `$PGALF_OUT/run_<id><SUFFIX>/`:
 
 ```bash
 sbatch --array=0-47 run_pgalf_gsmf.sbatch                              # gsmf_runs/run_X
 sbatch --array=0-5  --export=ALL,SUFFIX=_Zdep run_pgalf_gsmf.sbatch     # gsmf_runs/run_X_Zdep
 ```
 
-默认 `RUNS_DIR=/gpfs/dbi224/swift_eagle_flamingo/calibration/gsmf_runs`、
-`PGALF_OUT=/gpfs/dbi224/swift_eagle_flamingo/pgalf/gsmf_runs`,可用 `--export` 覆盖。
-每个 run 4 rank、64 GB,z=0 一个 snapshot 约 30 分钟。**提交前确认每个 run 都已跑到 z=0**
-(最后一个 snapshot 号要相同,Stage 4 只认一个 `--snapshot`)。
+Defaults: `RUNS_DIR=/gpfs/dbi224/swift_eagle_flamingo/calibration/gsmf_runs`,
+`PGALF_OUT=/gpfs/dbi224/swift_eagle_flamingo/pgalf/gsmf_runs`; override with
+`--export`. Each run uses 4 ranks and 64 GB, ~30 min for one z=0 snapshot.
+**Before submitting, check that every run has reached z=0** (the last snapshot
+number must be the same everywhere, since Stage 4 takes a single `--snapshot`).
 
-> **必须用 pgalf_swift ≥ `6921243`。** 之前的 gfind 在 `Find_Near`(`nnost.c` 的 `INSERT`)里
-> 有差一错误:粒子数 < 10⁵ 的 FoF halo 拿到的 32 近邻是错的,多密度峰的 halo 整个被丢掉
-> (colibre_subsf z=0 丢了 18% 的 FoF 恒星质量,GSMF 在 10^8.5–10.5 偏低约 0.15 dex)。
-> 旧的 catalogue 只需重跑 `-S gfind,galcenter`。
+> **Use pgalf_swift ≥ `6921243`.** Earlier gfind had an off-by-one in
+> `Find_Near` (`INSERT` in `nnost.c`): FoF halos with < 10⁵ particles got the
+> wrong 32 nearest neighbours and multi-peak halos were dropped entirely
+> (colibre_subsf at z=0 lost 18% of the FoF stellar mass; the GSMF was ~0.15
+> dex low at 10^8.5–10.5). Old catalogues only need `-S gfind,galcenter`.
 
-> pgalf 的宇宙学是**编译期硬编码**(`#define REQUIRED_OMEGA_M/…/_H0`),换宇宙学要改
-> C 源码重编译。本标定里 48 个 run 宇宙学相同,无需改动。
+> The pgalf cosmology is **hard-coded at compile time**
+> (`#define REQUIRED_OMEGA_M/…/_H0`); a different cosmology needs a change in
+> the C source and a rebuild. All 48 runs here share one cosmology, so nothing
+> to change.
 
-> **必须用 pgalf_swift_grammar ≥ `2570de6`(并重新编译 NewDD)。** SWIFT snapshot 的
-> 长度/质量不带 h,h 只存在 `/Cosmology/h`;旧版 NewDD 读不到它,默认 h=1,导致
-> catalogue 实际是 cMpc / Msun(FoF `box_size` = BoxSize,而不是 BoxSize×h)。
-> 由此测出的 GSMF:φ 偏低约 0.48 dex、M* 偏高约 0.16 dex、孔径只有标称的约 0.69 倍。
-> 用旧 NewDD 跑过的 run 需从 NewDD 起重跑(输出到新目录,不要在旧目录上用 `-r`),
-> 再重新测 GSMF。详见 `pgalf_swift_grammar/NewDD/NOTE_SWIFT_h_units.md`。
-> 注意 FoF 头里的 `hubble`(69.33)是编译期写死的,不能用来判断。
+> **Use pgalf_swift ≥ `2570de6` (and rebuild NewDD).** SWIFT snapshots store
+> lengths/masses without h; h is only in `/Cosmology/h`. The old NewDD did not
+> read it and used h=1, so the catalogue was really in cMpc / Msun (FoF
+> `box_size` = BoxSize instead of BoxSize×h). GSMFs measured from it have φ
+> ~0.48 dex too low, M* ~0.16 dex too high and apertures ~0.69× the nominal
+> size. Runs processed with the old NewDD must be re-run from NewDD (into a new
+> directory, do not use `-r` on the old one) and re-measured. Details:
+> `pgalf_swift/NewDD/NOTE_SWIFT_h_units.md`. Note that `hubble` (69.33) in the
+> FoF header is a compile-time constant and cannot be used to tell.
 
 ---
 
-## Stage 4 — 测量 GSMF (`measure_gsmf.py`)
+## Stage 4 — measure the GSMF (`measure_gsmf.py`)
 
-把每个 run 的 pgalf catalogue 转成 emulator 要的 GSMF YAML。
+Turns each run's pgalf catalogue into the GSMF YAML the emulator reads.
 
 ```bash
-cd /Volumes/Elements/scratch/emulator
+cd /gpfs/dbi224/swift_eagle_flamingo/calibration/emulator_grammar
 python3 measure_gsmf.py \
-  --pgalf-repo    /Volumes/Elements/scratch/pgalf_swift_grammar \
-  --root-template "/你的/pgalf输出/run_{id}" \
-  --snapshot      <z=0 snapshot 号> \
+  --pgalf-repo    /home/dbi224/opt/pgalf_swift \
+  --root-template "/gpfs/dbi224/swift_eagle_flamingo/pgalf/gsmf_runs/run_{id}" \
+  --snapshot      <z=0 snapshot number> \
   --design        design_gsmf/design_parameters.json \
   --out-dir       gsmf_measured
 ```
 
-- `--root-template` 里的 `{id}` 会被替换成 run id("0"…"47"),按你的实际目录布局填。
-- run id 从 `design_parameters.json` 读,**和 emulator 的参数 key 一一对应**。
-- 还没被 pgalf 处理的 run 会列为 MISSING 并跳过,可增量重跑。
-- `--aperture-kpc`(默认 `50`):M* 取 3D 50 proper-kpc 孔径内的恒星质量(COLIBRE/观测约定,
-  从 `GALFIND.DATA` 读);`0` = catalogue 的 total bound M*。可一次给多个值
-  (如 `--aperture-kpc 0 30 50 100`),每个 run 的 `GALFIND.DATA` 只读一遍,结果分别写到
-  `gsmf_measured/ap_<X>kpc/`(0 → `ap_total/`);训练时选其中一个目录。
-- `--pgalf-repo` 需 ≥ `3d0b545`(自动识别 `GALFIND.DATA` 记录长度;旧版写死长度,
-  NCHEM/NDUST 编译下会报 `Truncated subhalo header`),多孔径需 ≥ `ba53e2d`;
-  版本不够时脚本会直接报错提示 `git pull`。
-- **单位自检**:每个 run 测量前,脚本把 FoF 的 `box_size` 和 `run_pgalf.sh` 链接的
-  `<root>/snap_XXXX.hdf5` 里的 `BoxSize × h` 比对;若是旧 NewDD 产物(box_size = BoxSize)
-  或两者都对不上,直接报错停止,不写 YAML。找不到该链接(或没有 `h5py`)的 run 会列为
-  "little-h check SKIPPED";`--skip-h-check` 可关闭此检查。
-- `--center com|galcenter`(默认 `com`):孔径中心。`com` = subhalo 所有粒子的质心;
-  `galcenter` = GalCenter 输出的恒星中心(`GALFIND.CENTER`,需跑过 galcenter 阶段),
-  缺失的 subhalo 回退到质心。`galcenter` 更接近观测做法,能避免质心偏离恒星主体时
-  孔径漏掉恒星。
-- **Zoom-in 模拟**:只有高分辨区域里有 galaxy,φ 必须按高分辨区域的体积归一化。
-  用 `--volume-frac F`(φ 用 `F × 盒子体积`,如 1/4 × 1/4 × 1 的高分辨长条为 1/16;
-  若扣掉边缘污染层则更小),否则 φ 会低 1/F 倍。`--max-lowres-frac F` 去掉低分辨 DM
-  质量占比超过 F 的 galaxy(两种 finder 都支持;`0` = 只保留完全未污染的)。两者默认
-  关闭,即均匀周期盒。
-- **改用 HBT-HERONS**(`--finder hbt --hbt-repo <HBT-HERONS-GRAMMAR>`):Stage 3 改跑
-  `HBT-HERONS-GRAMMAR/grammar/run_hbt.sh`(要求 SWIFT 每个 snapshot 都带 FoF 的
-  `FOFGroupIDs`,且需从早期 snapshot 一路跑到 z=0,详见该 repo 的 README),
-  `--root-template` 指向各 run 的 HBT 输出目录。YAML 格式和单位不变;galaxy = HBT 自束缚
-  subhalo(≥20 个束缚粒子),M* 只算束缚恒星,孔径中心默认为最束缚粒子
-  (`--center mostbound`,也可 `com`)。HBT 从 SWIFT 元数据读 h 和单位,不需要 little-h 自检。
-  两种 finder 的结果请写到不同的 `--out-dir`。
-- 产出 `gsmf_measured/run_X.yml`,结构:
+- `{id}` in `--root-template` is replaced by the run id ("0"…"47"); fill it in
+  to match your directory layout.
+- Run ids are read from `design_parameters.json` and **map one to one to the
+  emulator's parameter keys**.
+- Runs not yet processed by pgalf are listed as MISSING and skipped, so the
+  script can be re-run incrementally.
+- `--aperture-kpc` (default `50`): M* is the stellar mass inside a 3D 50
+  proper-kpc aperture (COLIBRE/observational convention, read from
+  `GALFIND.DATA`); `0` = the catalogue's total bound M*. Several values can be
+  given at once (e.g. `--aperture-kpc 0 30 50 100`); each run's `GALFIND.DATA`
+  is read once and the results go to `gsmf_measured/ap_<X>kpc/` (0 →
+  `ap_total/`). Pick one of these directories for training.
+- `--pgalf-repo` must be ≥ `3d0b545` (detects the `GALFIND.DATA` record size;
+  older versions hard-coded it and fail with `Truncated subhalo header` in
+  NCHEM/NDUST builds); several apertures need ≥ `ba53e2d`. The script stops and
+  asks for a `git pull` if the version is too old.
+- **Unit check:** before measuring each run, the script compares the FoF
+  `box_size` with `BoxSize × h` from the `<root>/snap_XXXX.hdf5` that
+  `run_pgalf.sh` links. If the catalogue was made by the old NewDD (box_size =
+  BoxSize), or neither matches, it stops without writing a YAML. Runs without
+  that link (or without `h5py`) are listed as "little-h check SKIPPED";
+  `--skip-h-check` disables the check.
+- `--center com|galcenter` (default `com`): aperture centre. `com` = centre of
+  mass of all the subhalo's particles; `galcenter` = the stellar centre from
+  GalCenter (`GALFIND.CENTER`, needs the galcenter stage), falling back to the
+  centre of mass where missing. `galcenter` is closer to what observers do and
+  avoids losing stars when the centre of mass is offset from the stellar body.
+- **Zoom-in runs:** galaxies exist only in the high-resolution region, so φ
+  must be normalised by that volume. Use `--volume-frac F` (φ uses `F × box
+  volume`, e.g. 1/16 for a 1/4 × 1/4 × 1 high-res column, less if a
+  contaminated edge is removed), otherwise φ is low by a factor 1/F.
+  `--max-lowres-frac F` drops galaxies whose low-res DM mass fraction exceeds
+  F (both finders; `0` keeps only uncontaminated ones). Both are off by
+  default, i.e. a uniform periodic box.
+- **Using HBT-HERONS instead** (`--finder hbt --hbt-repo <HBT-HERONS-GRAMMAR>`):
+  Stage 3 then runs `HBT-HERONS-GRAMMAR/grammar/run_hbt.sh` (needs the SWIFT FoF
+  `FOFGroupIDs` in every snapshot and must run from an early snapshot all the
+  way to z=0; see that repo's README), and `--root-template` points to each
+  run's HBT output. YAML format and units are unchanged. A galaxy is an HBT
+  self-bound subhalo (≥20 bound particles), M* counts bound stars only, and the
+  aperture centre defaults to the most-bound particle (`--center mostbound`,
+  or `com`). HBT reads h and units from the SWIFT metadata, so no little-h
+  check is needed. Write the two finders' results to different `--out-dir`s.
+- Output `gsmf_measured/run_X.yml`, with the structure:
 
 ```yaml
 stellar_mass_function:
   lines:
     mass_function:
-      centers:       [...]          # M* bin 中心 (线性 Msun)
+      centers:       [...]          # M* bin centres (linear Msun)
       centers_units: Solar_Mass
-      values:        [...]          # phi (线性 Mpc^-3 dex^-1)
+      values:        [...]          # phi (linear Mpc^-3 dex^-1)
       values_units:  "1/Mpc**3"
-      scatter:       [...]          # phi 的 Poisson 误差 (线性)
+      scatter:       [...]          # Poisson error on phi (linear)
     histogram:
-      values:        [...]          # 每个 bin 的 galaxy 原始计数 (仅参考)
+      values:        [...]          # raw galaxy count per bin (reference only)
 ```
 
-**单位**:pgalf 全程 h-单位;本脚本统一转成**物理单位**(除掉 h,Msun / Mpc⁻³),
-以便下一步直接和观测(Baldry+2012 / Driver+2022,物理 Msun)对齐,不用再绕 h。
+**Units:** pgalf works in h-units throughout; this script converts everything
+to **physical units** (h removed, Msun / Mpc⁻³), so the next step compares
+directly with observations (Baldry+2012 / Driver+2022, physical Msun) without
+handling h again.
 
 ---
 
-## Stage 5 — 训练 + 标定 (`calibrate_gsmf.py`)
+## Stage 5 — train + calibrate (`calibrate_gsmf.py`)
 
-读入参数与某一孔径的 GSMF,训练 GP emulator,再对 Driver+2022 的 z=0 GSMF 做
-penalty 扫描 + emcee MCMC:
+Reads the parameters and the GSMFs of one aperture, trains a GP emulator, then
+runs a penalty scan + emcee MCMC against the Driver+2022 z=0 GSMF:
 
 ```bash
 PYTHONPATH=. python calibrate_gsmf.py \
@@ -234,45 +272,59 @@ PYTHONPATH=. python calibrate_gsmf.py \
   --out-dir      calibration/ap_50kpc
 ```
 
-- **数据**:`--measured-dir` 里有 `run_<id>.yml` 的 run 才参与训练,缺的列为 missing。
-  只有 1 个 galaxy 的 bin(log 误差无穷)自动丢掉,再只保留 `--fit-range` 内的 bin
-  (默认 log10 M* = 8.5–11.0 Msun,下限要高于 32 个星粒子的分辨率极限)。
-- **Emulator**:`swiftemulator` 的 `GaussianProcessEmulator`,输入 (log M*, 6 个参数,采样空间),
-  输出 log φ;`--mean-model` 先拟合一个均值面,GP 只拟合残差。默认 `auto`:run 数 ≥ 2×参数数时用
-  `linear`,否则用 `offset`(常数)。点太少时线性面在 7 维里外推失控:Zdep 测试(5 个 run)用 linear
-  时 LOO rms = 35 dex,用 offset 是 0.32 dex。
-  会做 **leave-one-out 交叉检验**(每个 run 用其余 run 训练后预测),rms 写进 `summary.json`,
-  这是判断 emulator 是否可信的主要指标。
-- **Penalty 扫描**:在先验盒子里均匀撒 `--n-scan` 个点,用 swiftemulator `L2PenaltyCalculator`
-  的公式 `min(((obs − model)/offset)², 1)` 在拟合范围上取平均(`--penalty-offset`,默认 0.2 dex)。
-- **MCMC**:emcee,先验为参数盒子内均匀分布,似然为 log φ 上的高斯,方差 = emulator 方差 +
-  `--obs-sigma²`(默认 0.1 dex);walker 从 penalty 最优点附近出发。
-- **观测**:Driver+2022 GAMA DR4 双 Schechter(H0=70),按 `--hubble`(默认 0.6933)换算
-  (M ∝ h⁻², φ ∝ h³),和 Stage 4 的物理单位一致。
-- **产出**:`summary.json`(使用的 run、LOO rms、penalty 最优点、MCMC 16/50/84%,
-  采样空间和 SWIFT 线性值都有)、`penalty_scan_top.csv`、`loo_crosscheck.csv`、`mcmc_chain.npz`、
-  `bestfit_penalty.yml` / `bestfit_mcmc_median.yml`(`--base-yml` 换上 6 个参数,可直接跑 SWIFT 验证),
-  图 `gsmf_training.png`、`loo_crosscheck.png`、`calibration.png`、`mcmc_corner.png`。
-- run 数少于 2×参数数时脚本会警告:那时结果只用来测试流程,不能当标定结果。
-- 在登录节点上跑请限制线程(`OMP_NUM_THREADS=4`);48 个 run 时 MCMC 更慢,建议放进 Slurm。
+- **Data:** only runs with a `run_<id>.yml` in `--measured-dir` are used; the
+  others are listed as missing. Bins with a single galaxy (infinite log error)
+  are dropped, then only bins inside `--fit-range` are kept (default log10 M* =
+  8.5–11.0 Msun; keep the lower limit above the 32-star-particle resolution
+  limit).
+- **Emulator:** swiftemulator's `GaussianProcessEmulator` with inputs (log M*,
+  the 6 parameters in sampling space) and output log φ. `--mean-model` first
+  fits a mean surface and the GP models the residuals. Default `auto`: `linear`
+  when there are ≥ 2 × (number of parameters) runs, otherwise `offset`
+  (constant). With too few points a linear surface in 7 dimensions
+  extrapolates wildly: on the Zdep test (5 runs) the LOO rms was 35 dex with
+  `linear` and 0.32 dex with `offset`.
+  A **leave-one-out cross-check** (each run predicted from an emulator trained
+  on the others) is written to `summary.json`; it is the main measure of
+  whether the emulator can be trusted.
+- **Penalty scan:** `--n-scan` uniform points in the prior box, scored with the
+  formula of swiftemulator's `L2PenaltyCalculator`, `min(((obs − model)/offset)², 1)`,
+  averaged over the fit range (`--penalty-offset`, default 0.2 dex).
+- **MCMC:** emcee with a uniform prior on the parameter box and a Gaussian
+  likelihood in log φ, variance = emulator variance + `--obs-sigma²` (default
+  0.1 dex); the walkers start around the best penalty point.
+- **Observations:** Driver+2022 GAMA DR4 double Schechter (H0=70), converted
+  with `--hubble` (default 0.6933; M ∝ h⁻², φ ∝ h³) to match the physical units
+  of Stage 4.
+- **Outputs:** `summary.json` (runs used, LOO rms, best penalty point, MCMC
+  16/50/84%, both in sampling space and as SWIFT values), `penalty_scan_top.csv`,
+  `loo_crosscheck.csv`, `mcmc_chain.npz`, `bestfit_penalty.yml` /
+  `bestfit_mcmc_median.yml` (`--base-yml` with the 6 parameters set, ready to
+  run with SWIFT), and the figures `gsmf_training.png`, `loo_crosscheck.png`,
+  `calibration.png`, `mcmc_corner.png`.
+- With fewer than 2 × (number of parameters) runs the script prints a warning:
+  the result then only tests the pipeline and is not a calibration.
+- On the login node limit the threads (`OMP_NUM_THREADS=4`); with 48 runs the
+  MCMC is slower and is better run in Slurm.
 
-> ⚠ **swiftemulator 的坑**:`load_pipeline_outputs` 若同时传 `histogram_for_error`
-> 和 `log_dependent`,values 不会被取 log(`swift.py:155` 被跳过),得到"线性值 + log
-> 误差"的不一致数据。`calibrate_gsmf.py` 用文件里的 `scatter` 字段 + `sanitize_output=True`,
-> 不用 `histogram_for_error`。
+> ⚠ **swiftemulator pitfall:** if `load_pipeline_outputs` is given both
+> `histogram_for_error` and `log_dependent`, the values are not logged
+> (`swift.py:155` is skipped), giving linear values with log errors.
+> `calibrate_gsmf.py` uses the `scatter` field of the files with
+> `sanitize_output=True` and does not use `histogram_for_error`.
 
 ---
 
-## 关键文件
+## Key files
 
-| 文件 | 作用 |
-|------|------|
-| `design_gsmf.py`             | Stage 1:Latin 超立方 → 48 个 SWIFT 参数文件 |
-| `gsmf_parameters.py`         | 6 个标定参数的名字 / 范围 / log 变换(Stage 1 和 5 共用) |
-| `run_pgalf_gsmf.sbatch`      | Stage 3:每个 run 的 z=0 snapshot 跑 PGalF(job array) |
-| `measure_gsmf.py`            | Stage 4:pgalf catalogue → emulator GSMF YAML |
-| `calibrate_gsmf.py`          | Stage 5:GP emulator + penalty 扫描 + MCMC,写出 best-fit SWIFT 参数文件 |
-| `design_gsmf/`               | Stage 1 产物(run_*.yml, design_parameters.json, corner) |
-| `gsmf_measured/`             | Stage 4 产物(每个 run 一个 GSMF YAML) |
-| `calibration/`               | Stage 5 产物(按孔径分子目录) |
-| `templet.yml`                | SWIFT base 模板(ColibrePressure) |
+| File | Purpose |
+|------|---------|
+| `design_gsmf.py`             | Stage 1: Latin hypercube → 48 SWIFT parameter files |
+| `gsmf_parameters.py`         | names / ranges / log transforms of the 6 parameters (shared by Stages 1 and 5) |
+| `run_pgalf_gsmf.sbatch`      | Stage 3: PGalF on each run's z=0 snapshot (job array) |
+| `measure_gsmf.py`            | Stage 4: pgalf catalogue → emulator GSMF YAML |
+| `calibrate_gsmf.py`          | Stage 5: GP emulator + penalty scan + MCMC, writes best-fit SWIFT parameter files |
+| `design_gsmf/`               | Stage 1 outputs (run_*.yml, design_parameters.json, corner plot) |
+| `gsmf_measured/`             | Stage 4 outputs (one GSMF YAML per run) |
+| `calibration/`               | Stage 5 outputs (one subdirectory per aperture) |
+| `templet.yml`                | SWIFT base template (ColibrePressure) |
