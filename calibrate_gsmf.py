@@ -66,10 +66,15 @@ Outputs (--out-dir)
     summary.json (per observable under "observables"; for gsmf also the
     previous top-level keys), penalty_scan_top.csv, loo_crosscheck.csv (gsmf)
     and loo_crosscheck_<obs>.csv, mcmc_chain.npz, bestfit_penalty.yml /
-    bestfit_mcmc_median.yml (SWIFT parameter files from --base-yml with the 6
-    keys replaced), and figures gsmf_training.png / training_<obs>.png,
-    loo_crosscheck.png / loo_<obs>.png, calibration.png (one panel per
-    observable), mcmc_corner.png.
+    bestfit_mcmc_median.yml / bestfit_mcmc_map.yml (SWIFT parameter files from
+    --base-yml with the 6 keys replaced), and figures gsmf_training.png /
+    training_<obs>.png, loo_crosscheck.png / loo_<obs>.png, calibration.png
+    (one panel per observable; emulator at the best penalty point, the MCMC
+    median and the MCMC MAP), mcmc_corner.png.
+    The MAP (highest-posterior sample) is the best fit; the MCMC median
+    combines the six 1-D marginal medians and, when parameters are
+    unconstrained, sits mid-box and need not fit well. summary.json gives the
+    rms offset from each target at both (rms_vs_obs_dex_at_median / _at_map).
 
     PYTHONPATH=. python calibrate_gsmf.py \\
         --design design_gsmf/design_parameters.json \\
@@ -470,6 +475,7 @@ def main():
     for name, o in obs.items():
         o["best"] = predict(o["emu"], o["x"], best_pen)
         o["med"] = predict(o["emu"], o["x"], q[1])
+        o["map"] = predict(o["emu"], o["x"], map_theta)
         per_obs[name] = {
             "measured_dir": str(o["dir"]), "fit_range": list(o["range"]),
             "obs": OBSERVABLES[name]["obs"], "n_bins": int(len(o["x"])),
@@ -482,6 +488,7 @@ def main():
             "penalty_runs": dict(zip(ids, map(float, run_pen_per[name]))),
             "rms_vs_obs_dex_penalty_best": float(np.sqrt(np.mean((o["best"][0][0] - o["y"]) ** 2))),
             "rms_vs_obs_dex_at_median": float(np.sqrt(np.mean((o["med"][0][0] - o["y"]) ** 2))),
+            "rms_vs_obs_dex_at_map": float(np.sqrt(np.mean((o["map"][0][0] - o["y"]) ** 2))),
         }
     if "bh_mhalo" in per_obs:
         per_obs["bh_mhalo"].update({"obs_syst_dex": args.obs_syst_bh_mhalo,
@@ -505,7 +512,7 @@ def main():
                  "median": dict(zip(NAMES, map(float, q[1]))),
                  "p84": dict(zip(NAMES, map(float, q[2]))),
                  "map": dict(zip(NAMES, map(float, map_theta))),
-                 "median_swift": to_swift(q[1])},
+                 "median_swift": to_swift(q[1]), "map_swift": to_swift(map_theta)},
     }
     if "gsmf" in obs:                          # top-level keys of the GSMF-only version
         g = per_obs["gsmf"]
@@ -516,16 +523,19 @@ def main():
             "n_bins_gsmf": g["n_bins"], "gp_variance_check": g["gp_variance_check"]})
         summary["penalty_best"]["rms_vs_obs_dex"] = g["rms_vs_obs_dex_penalty_best"]
         summary["mcmc"]["rms_vs_obs_dex_at_median"] = g["rms_vs_obs_dex_at_median"]
+        summary["mcmc"]["rms_vs_obs_dex_at_map"] = g["rms_vs_obs_dex_at_map"]
     (out / "summary.json").write_text(json.dumps(summary, indent=2))
 
     # ---- outputs: best-fit SWIFT parameter files
     if args.base_yml.exists():
         bf = ModelParameters(model_parameters={
             "penalty": dict(zip(NAMES, map(float, best_pen))),
-            "mcmc_median": dict(zip(NAMES, map(float, q[1])))})
+            "mcmc_median": dict(zip(NAMES, map(float, q[1]))),
+            "mcmc_map": dict(zip(NAMES, map(float, map_theta)))})
         write_parameter_files(
             filenames={"penalty": out / "bestfit_penalty.yml",
-                       "mcmc_median": out / "bestfit_mcmc_median.yml"},
+                       "mcmc_median": out / "bestfit_mcmc_median.yml",
+                       "mcmc_map": out / "bestfit_mcmc_map.yml"},
             model_parameters=bf, parameter_transforms=TRANSFORMS,
             base_parameter_file=args.base_yml)
     else:
@@ -598,6 +608,10 @@ def main():
             s = np.sqrt(emu_var(var[0], o))
             ax.plot(o["x"], mu[0], color=c, lw=2, label=lab)
             ax.fill_between(o["x"], mu[0] - s, mu[0] + s, color=c, alpha=0.25)
+        # MAP = highest-posterior sample: the best fit (the median combines the
+        # 1-D marginal medians and need not be a good model itself)
+        ax.plot(o["x"], o["map"][0][0], color="C3", lw=2, ls=":",
+                label=f"emulator, MCMC MAP (rms {per_obs[name]['rms_vs_obs_dex_at_map']:.3f})")
         ax.set(xlabel=meta["xlabel"], ylabel=meta["ylabel"],
                title=f"Calibration: {name} ({len(ids)} runs)", xlim=(lo - 0.5, hi + 0.5))
         if name == "gsmf":
@@ -613,6 +627,10 @@ def main():
 
     print(f"best penalty point (SWIFT values): {to_swift(best_pen)}")
     print(f"MCMC median (SWIFT values): {to_swift(q[1])}")
+    print(f"MCMC MAP (SWIFT values): {to_swift(map_theta)}")
+    print("rms(emulator - obs) at median / MAP: " + ", ".join(
+        f"{n} {v['rms_vs_obs_dex_at_median']:.3f} / {v['rms_vs_obs_dex_at_map']:.3f}"
+        for n, v in per_obs.items()))
     print(f"wrote {out}/")
 
 

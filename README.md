@@ -62,7 +62,7 @@ OMP_NUM_THREADS=4 PYTHONPATH=. python calibrate_gsmf.py \
     --design design_gsmf/design_parameters.json \
     --measured-dir gsmf_measured/ap_50kpc --out-dir calibration/ap_50kpc
 # -> calibration/ap_50kpc/summary.json, calibration.png, mcmc_corner.png,
-#    bestfit_mcmc_median.yml (a SWIFT parameter file to verify the best fit)
+#    bestfit_mcmc_map.yml (SWIFT parameter file of the best fit, the MCMC MAP)
 # 5'. the same with the optional targets (any subset of gsmf,bh_mhalo,fgas)
 OMP_NUM_THREADS=4 PYTHONPATH=. python calibrate_gsmf.py --observables gsmf,bh_mhalo,fgas \
     --design design_gsmf/design_parameters.json \
@@ -318,7 +318,8 @@ Outputs: `summary.json` (runs used, LOO rms, best penalty point and MCMC
 16/50/84 %, in sampling space and as SWIFT values; per observable under
 `observables`), `penalty_scan_top.csv`,
 `loo_crosscheck.csv`, `mcmc_chain.npz`, `bestfit_penalty.yml` /
-`bestfit_mcmc_median.yml` (`--base-yml` with the 6 keys set) and the figures
+`bestfit_mcmc_median.yml` / `bestfit_mcmc_map.yml` (`--base-yml` with the 6
+keys set) and the figures
 `gsmf_training.png`, `loo_crosscheck.png`, `calibration.png`, `mcmc_corner.png`
 (plus `training_<obs>.png`, `loo_<obs>.png`, `loo_crosscheck_<obs>.csv` for the
 optional targets). Details and caveats: [`GSMF_CALIBRATION.md`](GSMF_CALIBRATION.md).

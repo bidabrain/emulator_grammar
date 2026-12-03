@@ -57,8 +57,8 @@ What to look at, in order:
    `loo_crosscheck.png`.
 3. `calibration.png`, `mcmc_corner.png`, and `mcmc.median` / `p16` / `p84` in
    `summary.json`.
-4. `bestfit_mcmc_median.yml` is a SWIFT parameter file with the 6 parameters
-   filled in; run it once to verify the best fit.
+4. `bestfit_mcmc_map.yml` (best fit) and `bestfit_mcmc_median.yml` are SWIFT parameter files with the 6 parameters
+   filled in; run the MAP one with SWIFT to verify the best fit.
 
 **Test status (2026-12-01):** the whole chain runs end to end on the 6-point
 Zdep pilot (`SUFFIX=_Zdep`; run_4_Zdep only reached z=0.05 and is skipped, so 5
@@ -407,9 +407,17 @@ PYTHONPATH=. python calibrate_gsmf.py \
 - **Outputs:** `summary.json` (runs used, LOO rms, best penalty point, MCMC
   16/50/84%, both in sampling space and as SWIFT values), `penalty_scan_top.csv`,
   `loo_crosscheck.csv`, `mcmc_chain.npz`, `bestfit_penalty.yml` /
-  `bestfit_mcmc_median.yml` (`--base-yml` with the 6 parameters set, ready to
-  run with SWIFT), and the figures `gsmf_training.png`, `loo_crosscheck.png`,
-  `calibration.png`, `mcmc_corner.png`.
+  `bestfit_mcmc_median.yml` / `bestfit_mcmc_map.yml` (`--base-yml` with the 6
+  parameters set, ready to run with SWIFT), and the figures
+  `gsmf_training.png`, `loo_crosscheck.png`, `calibration.png` (emulator at
+  the best penalty point, MCMC median and MCMC MAP), `mcmc_corner.png`.
+- **Best fit = MAP, not the MCMC median.** The median combines the six 1-D
+  marginal medians; with unconstrained parameters it sits mid-box and need not
+  be a good model (6 Subgrid runs, three observables: rms from the targets
+  0.18 / 0.37 / 0.19 dex at the median, 0.16 / 0.21 / 0.07 dex at the MAP).
+  `summary.json` gives both per observable (`rms_vs_obs_dex_at_median`,
+  `rms_vs_obs_dex_at_map`); `mcmc.map` / `mcmc.map_swift` hold the MAP
+  parameters and `bestfit_mcmc_map.yml` the SWIFT file to verify it.
 - With fewer than 2 × (number of parameters) runs the script prints a warning:
   the result then only tests the pipeline and is not a calibration.
 - On the login node limit the threads (`OMP_NUM_THREADS=4`); with 48 runs the
