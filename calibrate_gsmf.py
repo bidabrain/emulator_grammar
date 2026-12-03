@@ -1,43 +1,85 @@
 #!/usr/bin/env python3
 """
-Stage 5 of the GSMF calibration: train a Gaussian-process emulator on the
-measured z=0 GSMFs and calibrate the 6 feedback parameters against the
-observed GSMF (Driver+2022).
+Stage 5 of the calibration: train Gaussian-process emulators on the measured
+z=0 relations of the design runs and calibrate the 6 feedback parameters
+against observations. The GSMF is the default target; the halo-based targets
+are optional and can be combined with it in any way (--observables):
+
+    gsmf      GSMF vs Driver+2022                       (Stage 4: measure_gsmf.py)
+    bh_mhalo  median M_BH vs M200c vs Marasco+2021      (Stage 4b: measure_halos.py)
+    fgas      median f_gas,500 vs M500c vs Lovisari+2015
+              and Giodini+2009 (the IllustrisTNG data)  (Stage 4b: measure_halos.py)
 
 Inputs
-    --design        design_parameters.json from Stage 1 (sampling space: three
-                    parameters in log10, see gsmf_parameters.py)
-    --measured-dir  Stage 4 output for ONE aperture, e.g. gsmf_measured/ap_50kpc
-                    (run_<id>.yml, physical Msun and Mpc^-3)
+    --design             design_parameters.json from Stage 1 (sampling space:
+                         three parameters in log10, see gsmf_parameters.py)
+    --measured-dir       gsmf: Stage 4 output for ONE aperture (run_<id>.yml)
+    --measured-dir-bh-mhalo, --measured-dir-fgas
+                         Stage 4b output (OUT_DIR/bh_mhalo, OUT_DIR/fgas)
 
-Steps
-    1. Load every run that has a GSMF file; bins with N=1 (infinite log error)
-       are dropped, then only bins inside --fit-range are kept.
-    2. Train swiftemulator's GaussianProcessEmulator on log10 phi(log10 M*,
-       theta) with a mean model (--mean-model, default auto: linear with
-       >= 12 runs, else constant) and report a leave-one-out
+Steps (each selected observable separately, then combined)
+    1. Load every run that has all selected files; bins with infinite log
+       error are dropped, then only bins inside that observable's fit range
+       are kept (--fit-range, --fit-range-bh-mhalo, --fit-range-fgas).
+    2. Train one swiftemulator GaussianProcessEmulator per observable on
+       log10 y(log10 x, theta) with a mean model (--mean-model, default auto:
+       linear with >= 12 runs, else constant) and run a leave-one-out
        cross-check (how well each run is predicted from the others).
     3. Penalty scan: emulate --n-scan uniform random points in the prior box
        and score each with the capped L2 penalty of swiftemulator's
        L2PenaltyCalculator, min(((obs - model) / offset)^2, 1), averaged over
-       the fit range.
-    4. MCMC (emcee): flat prior on the box, Gaussian likelihood in log10 phi
-       with variance = emulator variance + obs_sigma^2, walkers started around
-       the best penalty point.
+       the bins of each observable and then over the observables.
+    4. MCMC (emcee): flat prior on the box; log-likelihood = sum over the
+       observables of a Gaussian in log10 y with variance sigma_emu^2 +
+       sigma_obs^2, each normalised by its number of bins (--normalize-bins,
+       default on; see gaussian_loglike), walkers started around the best
+       penalty point. sigma_emu is set by --emu-error (per observable):
+         loo        (default) one constant, the leave-one-out rms of step 2, as
+                    in COLIBRE (Chaikin+25); robust with few training runs
+         gp         the GP predictive standard deviation at theta
+         gp-scaled  k * GP standard deviation, with k fitted so that the
+                    leave-one-out residuals have chi^2 per bin = 1
+       The leave-one-out z-scores of the raw GP variance (rms, fraction with
+       |z| < 1) are written to summary.json to show whether the GP variance
+       is trustworthy (rms(z) ~ 1, ~68% within 1).
+
+Observations (observations.py; tables in obs_data/)
+    gsmf      Driver+2022 GAMA DR4 z<0.1 total GSMF, double Schechter fit
+              (Table 7) for H0=70, plus --driver-renorm (default 0.0807 dex:
+              renormalisation of GAMA to the SDSS volume x1.159 and evolution
+              to z=0 x1.039, their Section 6; COLIBRE uses it). The fit is
+              already corrected for Eddington bias, so no scatter is added to
+              the simulated M*. sigma_obs = --obs-sigma (0.1 dex) everywhere.
+    bh_mhalo  Marasco+2021 Table 1, median log M_BH in the simulation's M200c
+              bins (>= 3 galaxies); sigma_obs = bootstrap error of the median
+              (+) --obs-syst-bh-mhalo (0.3 dex: dynamical BH samples favour
+              massive BHs).
+    fgas      Lovisari+2015 (20 groups) + Giodini+2009 (binned, M500 < 2e14):
+              hydrostatic X-ray masses, --fgas-hse-bias (default 1 = none, as
+              TNG). A line log f = a + b (log M500 - 13.5) is fitted and
+              evaluated at the simulation's M500c bins: below ~2e13 this is an
+              EXTRAPOLATION (our box has few such haloes). sigma_obs = fit
+              error (+) --obs-syst-fgas (0.15 dex).
+    All converted to the simulation h (--hubble).
 
 Outputs (--out-dir)
-    summary.json, penalty_scan_top.csv, loo_crosscheck.csv, mcmc_chain.npz,
-    bestfit_penalty.yml / bestfit_mcmc_median.yml (SWIFT parameter files from
-    --base-yml with the 6 keys replaced), and figures
-    gsmf_training.png, loo_crosscheck.png, calibration.png, mcmc_corner.png.
+    summary.json (per observable under "observables"; for gsmf also the
+    previous top-level keys), penalty_scan_top.csv, loo_crosscheck.csv (gsmf)
+    and loo_crosscheck_<obs>.csv, mcmc_chain.npz, bestfit_penalty.yml /
+    bestfit_mcmc_median.yml (SWIFT parameter files from --base-yml with the 6
+    keys replaced), and figures gsmf_training.png / training_<obs>.png,
+    loo_crosscheck.png / loo_<obs>.png, calibration.png (one panel per
+    observable), mcmc_corner.png.
 
-Observations: Driver+2022 GAMA DR4 z<0.1 total GSMF, double Schechter fit
-(logM*=10.745, log phi1=-2.437, a1=-0.466, log phi2=-3.201, a2=-1.530) for
-H0=70. Converted to the simulation h (--hubble): M ~ h^-2, phi ~ h^3.
-
-    PYTHONPATH=. python calibrate_gsmf.py \
-        --design design_gsmf/design_parameters.json \
+    PYTHONPATH=. python calibrate_gsmf.py \\
+        --design design_gsmf/design_parameters.json \\
         --measured-dir gsmf_measured/ap_50kpc --out-dir calibration/ap_50kpc
+    # GSMF + BH-halo mass + gas fraction
+    PYTHONPATH=. python calibrate_gsmf.py --observables gsmf,bh_mhalo,fgas \\
+        --design design_gsmf/design_parameters.json \\
+        --measured-dir gsmf_measured/ap_50kpc \\
+        --measured-dir-bh-mhalo halos_measured/bh_mhalo \\
+        --measured-dir-fgas halos_measured/fgas --out-dir calibration/all3
 """
 
 import argparse
@@ -60,23 +102,26 @@ from swiftemulator.io.swift import load_pipeline_outputs, write_parameter_files 
 from swiftemulator import mean_models  # noqa: E402
 
 from gsmf_parameters import SPEC, TRANSFORMS  # noqa: E402
+import observations  # noqa: E402
+from observations import DRIVER2022_RENORM_DEX, driver2022_logphi  # noqa: E402,F401
 
 SCALING = "stellar_mass_function"
 NAMES = SPEC.parameter_names
 LIMITS = np.array(SPEC.parameter_limits, dtype=float)
 LABELS = SPEC.parameter_printable_names
 
-
-# ---------------------------------------------------------------- observations
-def driver2022_logphi(logm, hubble):
-    """log10 phi [Mpc^-3 dex^-1] of Driver+2022 at log10 M* [Msun], both for
-    the simulation h (fit published for H0=70)."""
-    h70 = 0.7
-    logm70 = logm + 2.0 * np.log10(hubble / h70)        # M ~ h^-2
-    x = 10.0 ** (logm70 - 10.745)
-    phi = np.log(10.0) * np.exp(-x) * (10 ** -2.437 * x ** (1 - 0.466)
-                                       + 10 ** -3.201 * x ** (1 - 1.530))
-    return np.log10(phi) + 3.0 * np.log10(hubble / h70)  # phi ~ h^3
+# name -> scaling relation in the Stage 4 YAML, axis labels
+OBSERVABLES = {
+    "gsmf": {"scaling": SCALING, "obs": "Driver+2022",
+             "xlabel": r"$\log_{10} M_\star\,[M_\odot]$",
+             "ylabel": r"$\log_{10}\phi\,[{\rm Mpc^{-3}\,dex^{-1}}]$"},
+    "bh_mhalo": {"scaling": "bh_mass_halo_mass", "obs": "Marasco+2021",
+                 "xlabel": r"$\log_{10} M_{\rm 200c}\,[M_\odot]$",
+                 "ylabel": r"$\log_{10} M_{\rm BH}\,[M_\odot]$"},
+    "fgas": {"scaling": "gas_fraction_halo_mass", "obs": "Lovisari+2015, Giodini+2009 (fit)",
+             "xlabel": r"$\log_{10} M_{\rm 500c}\,[M_\odot]$",
+             "ylabel": r"$\log_{10} f_{\rm gas,500}$"},
+}
 
 
 # ---------------------------------------------------------------- emulator
@@ -99,7 +144,7 @@ def train(params, values, mean_model):
 
 
 def predict(emu, logm, thetas, return_var=True, chunk=20000):
-    """Emulate log10 phi at the masses `logm` for many parameter vectors.
+    """Emulate log10 y at the abscissae `logm` for many parameter vectors.
     thetas: (n, 6) in NAMES order. Returns (n, len(logm)) mean [, variance]."""
     thetas = np.atleast_2d(thetas)
     n, m = len(thetas), len(logm)
@@ -119,10 +164,80 @@ def predict(emu, logm, thetas, return_var=True, chunk=20000):
     return (mu, var.reshape(n, m)) if return_var else mu
 
 
+def gaussian_loglike(mu, obs, s2, normalize=True):
+    """Gaussian log-likelihood of ONE observable for many parameter vectors.
+
+    mu, s2 : (n_theta, n_bins) emulated values and total variance; obs : (n_bins,)
+    Returns (n_theta,): -1/2 sum_n [(mu - obs)^2 / s2 + ln s2], divided by n_bins
+    if `normalize` (the mean per-bin term, as FLAMINGO, Kugel+23 eq. 24).
+
+    Normalising makes (i) the posterior independent of how finely the observable
+    is sampled (--grid-step: the Driver+22 target is a smooth fit, so its "bins"
+    are a choice, not independent data) and (ii) every observable carry the same
+    weight when several are summed in log_prob. Side effect: the posterior is
+    ~sqrt(n_bins) wider than with the plain sum.
+    """
+    lp = -0.5 * np.sum((mu - obs) ** 2 / s2 + np.log(s2), axis=1)
+    return lp / mu.shape[1] if normalize else lp
+
+
 def to_swift(theta):
     """Sampling-space vector -> {name: value SWIFT reads}."""
     return {k: float(TRANSFORMS[k](v)) if k in TRANSFORMS else float(v)
             for k, v in zip(NAMES, theta)}
+
+
+def load_observable(files, scaling, lo, hi):
+    """Stage 4 YAMLs -> {run: {independent, dependent, dependent_error}} in
+    log10, clipped to [lo, hi]; runs with < 2 bins left are left out."""
+    vals, _ = load_pipeline_outputs(filenames=files, scaling_relations=[scaling],
+                                    log_independent=[scaling], log_dependent=[scaling],
+                                    sanitize_output=True)
+    raw = vals[scaling].model_values
+    clipped = {}
+    for rid, d in raw.items():
+        m = (d["independent"] >= lo - 1e-9) & (d["independent"] <= hi + 1e-9)
+        if m.sum() < 2:
+            print(f"  {scaling}: run {rid} has only {m.sum()} bins in [{lo}, {hi}], dropped")
+            continue
+        clipped[rid] = {k: np.asarray(v)[m] for k, v in d.items()}
+    return raw, clipped
+
+
+def leave_one_out(ids, design, clipped, mean_model):
+    """Rows [run, x, y_true, err_true, y_pred, sigma_gp] and the GP-variance
+    check: rms, rms(z), fraction |z| < 1, scale factor k (chi^2/bin = 1)."""
+    rows = []
+    for r in ids:
+        rest = [x for x in ids if x != r]
+        e = train(ModelParameters(model_parameters={x: design[x] for x in rest}),
+                  ModelValues(model_values={x: clipped[x] for x in rest}), mean_model)
+        x = clipped[r]["independent"]
+        mu, var = predict(e, x, np.array([[design[r][n] for n in NAMES]]))
+        for xi, yi, ei, mi, vi in zip(x, clipped[r]["dependent"], clipped[r]["dependent_error"],
+                                      mu[0], var[0]):
+            rows.append([r, xi, yi, ei, mi, np.sqrt(max(vi, 0.0))])
+    loo = np.array([row[1:] for row in rows], dtype=float)
+    rms = float(np.sqrt(np.mean((loo[:, 3] - loo[:, 1]) ** 2)))
+    # z = LOO residual / sqrt(GP var + error of the left-out run)
+    d2, gv, e2 = (loo[:, 3] - loo[:, 1]) ** 2, loo[:, 4] ** 2, loo[:, 2] ** 2
+    z = np.sqrt(d2 / np.maximum(gv + e2, 1e-30))
+
+    def chi2_per_bin(k):
+        return np.mean(d2 / np.maximum(k ** 2 * gv + e2, 1e-30))
+
+    klo, khi = 1e-2, 1e3                   # chi2_per_bin decreases with k: bisect in log k
+    if chi2_per_bin(klo) < 1.0:
+        k = klo
+    elif chi2_per_bin(khi) > 1.0:
+        k = khi
+    else:
+        for _ in range(100):
+            km = np.sqrt(klo * khi)
+            klo, khi = (km, khi) if chi2_per_bin(km) > 1.0 else (klo, km)
+        k = float(np.sqrt(klo * khi))
+    return rows, loo, {"rms": rms, "z_rms": float(np.sqrt(np.mean(z ** 2))),
+                       "frac_abs_z_lt_1": float(np.mean(z < 1.0)), "k": k}
 
 
 # ---------------------------------------------------------------- main
@@ -130,19 +245,46 @@ def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--design", type=Path, default=Path("design_gsmf/design_parameters.json"))
-    p.add_argument("--measured-dir", type=Path, required=True,
-                   help="Stage 4 output for one aperture (run_<id>.yml files)")
+    p.add_argument("--observables", default="gsmf",
+                   help="comma-separated subset of " + ",".join(OBSERVABLES) + " (default gsmf)")
     p.add_argument("--out-dir", type=Path, required=True)
+    # gsmf
+    p.add_argument("--measured-dir", type=Path, default=None,
+                   help="gsmf: Stage 4 output for one aperture (run_<id>.yml files)")
     p.add_argument("--fit-range", type=float, nargs=2, default=[8.5, 11.0],
                    metavar=("LO", "HI"),
-                   help="log10 M* [Msun] range used for training and calibration; "
+                   help="gsmf: log10 M* [Msun] range used for training and calibration; "
                         "keep LO above the 32-star-particle limit")
     p.add_argument("--grid-step", type=float, default=0.1,
-                   help="log10 M* step of the grid the emulator is compared to the obs on")
-    p.add_argument("--hubble", type=float, default=0.6933,
-                   help="simulation h, for converting Driver+2022 from H0=70")
+                   help="gsmf: log10 M* step of the grid the emulator is compared to the obs on")
+    p.add_argument("--driver-renorm", type=float, default=DRIVER2022_RENORM_DEX,
+                   help="gsmf: dex added to Driver+2022 phi for the SDSS renormalisation and "
+                        "evolution to z=0 (their Section 6); 0 = raw Table 7 fit")
     p.add_argument("--obs-sigma", type=float, default=0.1,
-                   help="observational + systematic uncertainty in log10 phi [dex]")
+                   help="gsmf: observational + systematic uncertainty in log10 phi [dex]")
+    # bh_mhalo
+    p.add_argument("--measured-dir-bh-mhalo", type=Path, default=None,
+                   help="bh_mhalo: Stage 4b output (measure_halos.py OUT_DIR/bh_mhalo)")
+    p.add_argument("--fit-range-bh-mhalo", type=float, nargs=2, default=[11.5, 13.5],
+                   metavar=("LO", "HI"), help="bh_mhalo: log10 M200c [Msun] range")
+    p.add_argument("--obs-syst-bh-mhalo", type=float, default=0.3,
+                   help="bh_mhalo: systematic error added in quadrature to the Marasco+21 "
+                        "bin medians [dex]")
+    p.add_argument("--min-count-bh-mhalo", type=int, default=3,
+                   help="bh_mhalo: minimum number of Marasco+21 galaxies per bin")
+    # fgas
+    p.add_argument("--measured-dir-fgas", type=Path, default=None,
+                   help="fgas: Stage 4b output (measure_halos.py OUT_DIR/fgas)")
+    p.add_argument("--fit-range-fgas", type=float, nargs=2, default=[12.0, 13.5],
+                   metavar=("LO", "HI"), help="fgas: log10 M500c [Msun] range")
+    p.add_argument("--obs-syst-fgas", type=float, default=0.15,
+                   help="fgas: systematic error added in quadrature to the fit error [dex]")
+    p.add_argument("--fgas-hse-bias", type=float, default=1.0,
+                   help="fgas: hydrostatic bias b, observed M500 -> M500/b (1 = none, as "
+                        "IllustrisTNG; FLAMINGO used 0.74)")
+    # common
+    p.add_argument("--hubble", type=float, default=0.6933,
+                   help="simulation h, for converting the observations")
     p.add_argument("--penalty-offset", type=float, default=0.2,
                    help="L2 penalty reaches its cap at this offset from the obs [dex]")
     p.add_argument("--mean-model", choices=("auto", "none", "offset", "linear", "poly2"),
@@ -150,6 +292,13 @@ def main():
                    help="GP mean model. auto = linear if there are >= 2 x n_params runs, "
                         "else offset (a linear surface in 7 dimensions fitted to a few "
                         "runs extrapolates wildly in the leave-one-out check)")
+    p.add_argument("--emu-error", choices=("loo", "gp", "gp-scaled"), default="loo",
+                   help="emulator error in the likelihood: loo = constant leave-one-out rms "
+                        "(default), gp = GP predictive std, gp-scaled = GP std times a "
+                        "factor fitted to the leave-one-out residuals")
+    p.add_argument("--normalize-bins", action=argparse.BooleanOptionalAction, default=True,
+                   help="divide each observable's log-likelihood by its number of bins "
+                        "(default on; --no-normalize-bins = plain sum over bins)")
     p.add_argument("--n-scan", type=int, default=50000)
     p.add_argument("--walkers", type=int, default=48)
     p.add_argument("--steps", type=int, default=3000)
@@ -161,70 +310,107 @@ def main():
     rng = np.random.default_rng(args.seed)
     out = args.out_dir
     out.mkdir(parents=True, exist_ok=True)
-    lo, hi = args.fit_range
+
+    selected = [s.strip() for s in args.observables.split(",") if s.strip()]
+    bad = [s for s in selected if s not in OBSERVABLES]
+    if bad or not selected:
+        raise SystemExit(f"--observables: unknown {bad}; choose from {list(OBSERVABLES)}")
+    cfg = {
+        "gsmf": (args.measured_dir, args.fit_range),
+        "bh_mhalo": (args.measured_dir_bh_mhalo, args.fit_range_bh_mhalo),
+        "fgas": (args.measured_dir_fgas, args.fit_range_fgas),
+    }
+    for name in selected:
+        if cfg[name][0] is None:
+            flag = "--measured-dir" + ("" if name == "gsmf" else "-" + name.replace("_", "-"))
+            raise SystemExit(f"observable {name} needs {flag}")
 
     # ---- 1. data
     design = json.loads(args.design.read_text())
     for rid, par in design.items():
         if set(par) != set(NAMES):
             raise SystemExit(f"run {rid}: parameter names differ from gsmf_parameters.SPEC")
-    files = {rid: args.measured_dir / f"run_{rid}.yml" for rid in design}
-    missing = sorted((r for r, f in files.items() if not f.exists()), key=int)
-    files = {r: f for r, f in files.items() if f.exists()}
-    print(f"runs with a GSMF: {sorted(files, key=int)}; missing: {missing}")
-    if len(files) < 3:
-        raise SystemExit("need at least 3 runs to train and cross-check")
-
-    vals, units = load_pipeline_outputs(filenames=files, scaling_relations=[SCALING],
-                                        log_independent=[SCALING], log_dependent=[SCALING],
-                                        sanitize_output=True)
-    vals = vals[SCALING]
-    clipped = {}
-    for rid, d in vals.model_values.items():
-        m = (d["independent"] >= lo) & (d["independent"] <= hi)
-        if m.sum() < 2:
-            print(f"  run {rid}: only {m.sum()} bins in fit range, dropped")
-            continue
-        clipped[rid] = {k: np.asarray(v)[m] for k, v in d.items()}
-    ids = sorted(clipped, key=int)
-    values = ModelValues(model_values=clipped)
-    params = ModelParameters(model_parameters={r: design[r] for r in ids})
+    obs = {}
+    for name in selected:
+        mdir, (lo, hi) = cfg[name]
+        files = {rid: mdir / f"run_{rid}.yml" for rid in design}
+        missing = sorted((r for r, f in files.items() if not f.exists()), key=int)
+        files = {r: f for r, f in files.items() if f.exists()}
+        print(f"{name}: runs with a file: {sorted(files, key=int)}; missing: {missing}")
+        if len(files) < 3:
+            raise SystemExit(f"{name}: need at least 3 runs to train and cross-check")
+        raw, clipped = load_observable(files, OBSERVABLES[name]["scaling"], lo, hi)
+        obs[name] = {"dir": mdir, "range": (lo, hi), "raw": raw, "clipped": clipped,
+                     "missing": missing}
+    ids = sorted(set.intersection(*(set(o["clipped"]) for o in obs.values())), key=int)
+    for name, o in obs.items():
+        o["clipped"] = {r: o["clipped"][r] for r in ids}
     theta_runs = np.array([[design[r][n] for n in NAMES] for r in ids])
+    params = ModelParameters(model_parameters={r: design[r] for r in ids})
+    print(f"runs used (all selected observables): {ids}")
+    if len(ids) < 3:
+        raise SystemExit("need at least 3 runs with every selected observable")
     if len(ids) < 2 * len(NAMES):
         print(f"WARNING: {len(ids)} runs for {len(NAMES)} parameters; the emulator is "
               "not trustworthy (aim for >= 8 runs per parameter). Use this only to "
               "test the pipeline.")
-
     if args.mean_model == "auto":
         args.mean_model = "linear" if len(ids) >= 2 * len(NAMES) else "offset"
         print(f"mean model: {args.mean_model} ({len(ids)} runs)")
-    grid = np.arange(lo, hi + 1e-9, args.grid_step)
-    obs = driver2022_logphi(grid, args.hubble)
 
-    # ---- 2. train + leave-one-out
-    emu = train(params, values, args.mean_model)
-    loo_rows = []
-    for r in ids:
-        rest = [x for x in ids if x != r]
-        e = train(ModelParameters(model_parameters={x: design[x] for x in rest}),
-                  ModelValues(model_values={x: clipped[x] for x in rest}), args.mean_model)
-        x = clipped[r]["independent"]
-        mu, var = predict(e, x, np.array([[design[r][n] for n in NAMES]]))
-        for xi, yi, ei, mi, vi in zip(x, clipped[r]["dependent"], clipped[r]["dependent_error"],
-                                      mu[0], var[0]):
-            loo_rows.append([r, xi, yi, ei, mi, np.sqrt(max(vi, 0.0))])
-    loo = np.array([row[1:] for row in loo_rows], dtype=float)
-    loo_rms = float(np.sqrt(np.mean((loo[:, 3] - loo[:, 1]) ** 2)))
-    print(f"leave-one-out: rms(pred - true) = {loo_rms:.3f} dex over {len(loo)} bins")
+    # observational targets on each observable's comparison grid
+    for name, o in obs.items():
+        lo, hi = o["range"]
+        if name == "gsmf":
+            grid = np.arange(lo, hi + 1e-9, args.grid_step)
+            o["x"], o["y"], o["sigma"] = observations.gsmf_target(grid, args.hubble, args.obs_sigma,
+                                                                  args.driver_renorm)
+            continue
+        centres = np.unique(np.round(np.concatenate([c["independent"] for c in o["clipped"].values()]), 4))
+        width = float(np.median(np.diff(centres))) if len(centres) > 1 else 0.25
+        if name == "bh_mhalo":
+            x, y, s = observations.bh_mhalo_target(centres, width, args.hubble,
+                                                   args.obs_syst_bh_mhalo, args.min_count_bh_mhalo)
+        else:
+            x, y, s = observations.fgas_target(centres, args.hubble, args.obs_syst_fgas,
+                                               args.fgas_hse_bias)
+        if len(x) == 0:
+            raise SystemExit(f"{name}: no observational bins inside the simulation bins {centres}")
+        o["x"], o["y"], o["sigma"] = x, y, s
+        print(f"{name}: comparison at log x = {np.round(x, 3).tolist()} "
+              f"(sim bin width {width:.2f} dex)")
+
+    # ---- 2. train + leave-one-out (one emulator per observable)
+    for name, o in obs.items():
+        o["emu"] = train(params, ModelValues(model_values=o["clipped"]), args.mean_model)
+        o["loo_rows"], o["loo"], o["check"] = leave_one_out(ids, design, o["clipped"], args.mean_model)
+        c = o["check"]
+        print(f"{name}: leave-one-out rms(pred - true) = {c['rms']:.3f} dex over {len(o['loo'])} bins; "
+              f"GP variance check rms(z) = {c['z_rms']:.2f}, |z|<1 for {c['frac_abs_z_lt_1']:.0%} "
+              f"(ideal ~1 and ~68%), gp-scaled k = {c['k']:.2f}")
+
+    def emu_var(var, o):
+        """Emulator variance of observable o used in the likelihood and the figures."""
+        if args.emu_error == "loo":
+            return np.full_like(var, o["check"]["rms"] ** 2)
+        if args.emu_error == "gp-scaled":
+            return o["check"]["k"] ** 2 * np.maximum(var, 0.0)
+        return np.maximum(var, 0.0)
+    print(f"emulator error in the likelihood: {args.emu_error}")
+
+    def penalty(thetas):
+        """Mean over observables of the mean capped L2 penalty; also per observable."""
+        per = {name: np.minimum(((predict(o["emu"], o["x"], thetas, return_var=False) - o["y"])
+                                 / args.penalty_offset) ** 2, 1.0).mean(axis=1)
+               for name, o in obs.items()}
+        return np.mean(list(per.values()), axis=0), per
 
     # ---- 3. penalty scan
     scan = LIMITS[:, 0] + rng.random((args.n_scan, len(NAMES))) * (LIMITS[:, 1] - LIMITS[:, 0])
-    mu_scan = predict(emu, grid, scan, return_var=False)
-    pen = np.minimum(((mu_scan - obs) / args.penalty_offset) ** 2, 1.0).mean(axis=1)
+    pen, _ = penalty(scan)
     order = np.argsort(pen)
     best_pen = scan[order[0]]
-    run_pen = np.minimum(((predict(emu, grid, theta_runs, return_var=False) - obs)
-                          / args.penalty_offset) ** 2, 1.0).mean(axis=1)
+    run_pen, run_pen_per = penalty(theta_runs)
     print(f"penalty scan: best {pen[order[0]]:.3f} (runs: "
           + ", ".join(f"{r}={v:.3f}" for r, v in zip(ids, run_pen)) + ")")
 
@@ -236,9 +422,12 @@ def main():
         lp = np.full(len(thetas), -np.inf)
         inside = np.all((thetas >= LIMITS[:, 0]) & (thetas <= LIMITS[:, 1]), axis=1)
         if inside.any():
-            mu, var = predict(emu, grid, thetas[inside])
-            s2 = np.maximum(var, 0.0) + args.obs_sigma ** 2
-            lp[inside] = -0.5 * np.sum((mu - obs) ** 2 / s2 + np.log(s2), axis=1)
+            total = np.zeros(int(inside.sum()))
+            for o in obs.values():                       # one term per observable
+                mu, var = predict(o["emu"], o["x"], thetas[inside])
+                s2 = emu_var(var, o) + o["sigma"] ** 2
+                total += gaussian_loglike(mu, o["y"], s2, args.normalize_bins)
+            lp[inside] = total
         return lp
 
     width = 0.02 * (LIMITS[:, 1] - LIMITS[:, 0])
@@ -265,24 +454,50 @@ def main():
         w.writerow(["rank", "penalty"] + NAMES)
         for k, i in enumerate(order[:50]):
             w.writerow([k, f"{pen[i]:.4f}"] + [f"{v:.5g}" for v in scan[i]])
-    with open(out / "loo_crosscheck.csv", "w", newline="") as fh:
-        w = csv.writer(fh)
-        w.writerow(["run", "log10M", "log10phi_true", "err_true", "log10phi_pred", "sigma_pred"])
-        w.writerows(loo_rows)
+    for name, o in obs.items():
+        fn = "loo_crosscheck.csv" if name == "gsmf" else f"loo_crosscheck_{name}.csv"
+        with open(out / fn, "w", newline="") as fh:
+            w = csv.writer(fh)
+            if name == "gsmf":
+                w.writerow(["run", "log10M", "log10phi_true", "err_true", "log10phi_pred", "sigma_pred"])
+            else:
+                w.writerow(["run", "log10x", "log10y_true", "err_true", "log10y_pred", "sigma_pred"])
+            w.writerows(o["loo_rows"])
     np.savez(out / "mcmc_chain.npz", chain=sampler.get_chain(), log_prob=sampler.get_log_prob(),
              names=np.array(NAMES), burn=args.burn)
 
-    mu_best, var_best = predict(emu, grid, best_pen)
-    mu_med, var_med = predict(emu, grid, q[1])
+    per_obs = {}
+    for name, o in obs.items():
+        o["best"] = predict(o["emu"], o["x"], best_pen)
+        o["med"] = predict(o["emu"], o["x"], q[1])
+        per_obs[name] = {
+            "measured_dir": str(o["dir"]), "fit_range": list(o["range"]),
+            "obs": OBSERVABLES[name]["obs"], "n_bins": int(len(o["x"])),
+            "x_log10": [float(v) for v in o["x"]], "y_obs_log10": [float(v) for v in o["y"]],
+            "sigma_obs_dex": [float(v) for v in o["sigma"]],
+            "loo_rms_dex": o["check"]["rms"],
+            "gp_variance_check": {"z_rms": o["check"]["z_rms"],
+                                  "frac_abs_z_lt_1": o["check"]["frac_abs_z_lt_1"],
+                                  "gp_scale_k": o["check"]["k"]},
+            "penalty_runs": dict(zip(ids, map(float, run_pen_per[name]))),
+            "rms_vs_obs_dex_penalty_best": float(np.sqrt(np.mean((o["best"][0][0] - o["y"]) ** 2))),
+            "rms_vs_obs_dex_at_median": float(np.sqrt(np.mean((o["med"][0][0] - o["y"]) ** 2))),
+        }
+    if "bh_mhalo" in per_obs:
+        per_obs["bh_mhalo"].update({"obs_syst_dex": args.obs_syst_bh_mhalo,
+                                    "min_count": args.min_count_bh_mhalo})
+    if "fgas" in per_obs:
+        per_obs["fgas"].update({"obs_syst_dex": args.obs_syst_fgas, "hse_bias": args.fgas_hse_bias})
     summary = {
-        "runs_used": ids, "runs_missing": missing, "measured_dir": str(args.measured_dir),
-        "fit_range_log10Msun": [lo, hi], "hubble": args.hubble, "obs": "Driver+2022",
-        "obs_sigma_dex": args.obs_sigma, "penalty_offset_dex": args.penalty_offset,
-        "mean_model": args.mean_model, "loo_rms_dex": loo_rms,
+        "observables_used": selected, "runs_used": ids,
+        "runs_missing": sorted(set().union(*(o["missing"] for o in obs.values())), key=int),
+        "hubble": args.hubble, "penalty_offset_dex": args.penalty_offset,
+        "mean_model": args.mean_model, "emu_error": args.emu_error,
+        "normalize_bins": args.normalize_bins,
+        "observables": per_obs,
         "penalty_best": {"penalty": float(pen[order[0]]),
                          "sampling_space": dict(zip(NAMES, map(float, best_pen))),
-                         "swift": to_swift(best_pen),
-                         "rms_vs_obs_dex": float(np.sqrt(np.mean((mu_best[0] - obs) ** 2)))},
+                         "swift": to_swift(best_pen)},
         "penalty_runs": dict(zip(ids, map(float, run_pen))),
         "mcmc": {"walkers": args.walkers, "steps": args.steps, "burn": args.burn,
                  "acceptance": acc, "autocorr_steps": [float(t) for t in tau],
@@ -290,9 +505,17 @@ def main():
                  "median": dict(zip(NAMES, map(float, q[1]))),
                  "p84": dict(zip(NAMES, map(float, q[2]))),
                  "map": dict(zip(NAMES, map(float, map_theta))),
-                 "median_swift": to_swift(q[1]),
-                 "rms_vs_obs_dex_at_median": float(np.sqrt(np.mean((mu_med[0] - obs) ** 2)))},
+                 "median_swift": to_swift(q[1])},
     }
+    if "gsmf" in obs:                          # top-level keys of the GSMF-only version
+        g = per_obs["gsmf"]
+        summary.update({
+            "measured_dir": g["measured_dir"], "fit_range_log10Msun": g["fit_range"],
+            "obs": "Driver+2022", "driver_renorm_dex": args.driver_renorm,
+            "obs_sigma_dex": args.obs_sigma, "loo_rms_dex": g["loo_rms_dex"],
+            "n_bins_gsmf": g["n_bins"], "gp_variance_check": g["gp_variance_check"]})
+        summary["penalty_best"]["rms_vs_obs_dex"] = g["rms_vs_obs_dex_penalty_best"]
+        summary["mcmc"]["rms_vs_obs_dex_at_median"] = g["rms_vs_obs_dex_at_median"]
     (out / "summary.json").write_text(json.dumps(summary, indent=2))
 
     # ---- outputs: best-fit SWIFT parameter files
@@ -309,42 +532,77 @@ def main():
         print(f"note: {args.base_yml} not found, no best-fit .yml written")
 
     # ---- outputs: figures
-    obs_full = np.linspace(7.5, 12.0, 200)
-    fig, ax = plt.subplots(figsize=(6.5, 5))
-    for r in ids:
-        d = vals.model_values[r]
-        ax.errorbar(d["independent"], d["dependent"], yerr=d["dependent_error"],
-                    fmt="o-", ms=3, lw=1, capsize=2, label=f"run {r}")
-    ax.plot(obs_full, driver2022_logphi(obs_full, args.hubble), "k-", lw=2, label="Driver+2022")
-    ax.axvspan(lo, hi, color="0.9", zorder=0, label="fit range")
-    ax.set(xlabel=r"$\log_{10} M_\star\,[M_\odot]$",
-           ylabel=r"$\log_{10}\phi\,[{\rm Mpc^{-3}\,dex^{-1}}]$", title="Training GSMFs",
-           xlim=(7.5, 12.0), ylim=(obs.min() - 2.0, obs.max() + 1.0))
-    ax.legend(fontsize=7, ncol=2)
-    fig.tight_layout(); fig.savefig(out / "gsmf_training.png", dpi=150); plt.close(fig)
+    def obs_curve(name, o):
+        """Observations to draw: a smooth curve where there is one, else the points."""
+        if name == "gsmf":
+            xf = np.linspace(7.5, 12.0, 200)
+            return xf, driver2022_logphi(xf, args.hubble, args.driver_renorm)
+        if name == "fgas":
+            xf = np.linspace(o["range"][0] - 0.25, 14.3, 100)
+            return xf, observations.fgas_target(xf, args.hubble, args.obs_syst_fgas,
+                                                args.fgas_hse_bias)[1]
+        return None, None
 
-    fig, ax = plt.subplots(figsize=(5, 5))
-    ax.errorbar(loo[:, 1], loo[:, 3], xerr=loo[:, 2], yerr=loo[:, 4], fmt="o", ms=3, alpha=0.7)
-    a, b = loo[:, [1, 3]].min(), loo[:, [1, 3]].max()
-    ax.plot([a, b], [a, b], "k-", lw=1)
-    ax.set(xlabel=r"true $\log_{10}\phi$", ylabel=r"leave-one-out prediction",
-           title=f"LOO cross-check, rms = {loo_rms:.3f} dex")
-    fig.tight_layout(); fig.savefig(out / "loo_crosscheck.png", dpi=150); plt.close(fig)
+    for name, o in obs.items():
+        meta = OBSERVABLES[name]
+        lo, hi = o["range"]
+        fig, ax = plt.subplots(figsize=(6.5, 5))
+        for r in ids:
+            d = o["raw"][r]
+            ax.errorbar(d["independent"], d["dependent"], yerr=d["dependent_error"],
+                        fmt="o-", ms=3, lw=1, capsize=2, label=f"run {r}")
+        xf, yf = obs_curve(name, o)
+        if xf is not None:
+            ax.plot(xf, yf, "k-", lw=2, label=meta["obs"])
+        if name == "bh_mhalo":
+            lm, lb = observations.marasco2021(args.hubble)
+            ax.plot(lm, lb, "kx", ms=4, alpha=0.6, label="Marasco+2021 galaxies")
+        if name == "fgas":
+            lm, lf, _, src = observations.fgas_tng_data(args.hubble, args.fgas_hse_bias)
+            for s_, mk in (("Lovisari+15", "kx"), ("Giodini+09", "ks")):
+                ax.plot(lm[src == s_], lf[src == s_], mk, ms=4, alpha=0.6, label=s_)
+        ax.errorbar(o["x"], o["y"], yerr=o["sigma"], fmt="D", color="k", ms=5, capsize=3,
+                    zorder=5, label="target")
+        ax.axvspan(lo, hi, color="0.9", zorder=0, label="fit range")
+        ax.set(xlabel=meta["xlabel"], ylabel=meta["ylabel"], title=f"Training data: {name}")
+        if name == "gsmf":
+            ax.set(xlim=(7.5, 12.0), ylim=(o["y"].min() - 2.0, o["y"].max() + 1.0))
+        ax.legend(fontsize=7, ncol=2)
+        fig.tight_layout()
+        fig.savefig(out / ("gsmf_training.png" if name == "gsmf" else f"training_{name}.png"), dpi=150)
+        plt.close(fig)
 
-    fig, ax = plt.subplots(figsize=(6.5, 5))
-    ax.plot(obs_full, driver2022_logphi(obs_full, args.hubble), "k-", lw=2, label="Driver+2022")
-    ax.fill_between(grid, obs - args.obs_sigma, obs + args.obs_sigma, color="0.85",
-                    label=fr"obs $\pm${args.obs_sigma} dex")
-    for (mu, var), lab, c in (((mu_best, var_best), "emulator, best penalty", "C1"),
-                              ((mu_med, var_med), "emulator, MCMC median", "C2")):
-        s = np.sqrt(np.maximum(var[0], 0))
-        ax.plot(grid, mu[0], color=c, lw=2, label=lab)
-        ax.fill_between(grid, mu[0] - s, mu[0] + s, color=c, alpha=0.25)
-    ax.set(xlabel=r"$\log_{10} M_\star\,[M_\odot]$",
-           ylabel=r"$\log_{10}\phi\,[{\rm Mpc^{-3}\,dex^{-1}}]$",
-           title=f"Calibration ({len(ids)} runs)", xlim=(lo - 0.5, hi + 0.5),
-           ylim=(obs.min() - 1.0, obs.max() + 0.7))
-    ax.legend(fontsize=8)
+        loo = o["loo"]
+        fig, ax = plt.subplots(figsize=(5, 5))
+        ax.errorbar(loo[:, 1], loo[:, 3], xerr=loo[:, 2], yerr=loo[:, 4], fmt="o", ms=3, alpha=0.7)
+        a, b = loo[:, [1, 3]].min(), loo[:, [1, 3]].max()
+        ax.plot([a, b], [a, b], "k-", lw=1)
+        ax.set(xlabel=f"true {meta['ylabel']}", ylabel="leave-one-out prediction",
+               title=f"LOO cross-check ({name}), rms = {o['check']['rms']:.3f} dex")
+        fig.tight_layout()
+        fig.savefig(out / ("loo_crosscheck.png" if name == "gsmf" else f"loo_{name}.png"), dpi=150)
+        plt.close(fig)
+
+    fig, axes = plt.subplots(1, len(obs), figsize=(6.5 * len(obs), 5), squeeze=False)
+    for ax, (name, o) in zip(axes[0], obs.items()):
+        meta = OBSERVABLES[name]
+        lo, hi = o["range"]
+        xf, yf = obs_curve(name, o)
+        if xf is not None:
+            ax.plot(xf, yf, "k-", lw=2, label=meta["obs"])
+        ax.errorbar(o["x"], o["y"], yerr=o["sigma"], fmt="D", color="k", ms=5, capsize=3,
+                    label="target $\\pm\\sigma_{\\rm obs}$")
+        # bands: the emulator error used in the likelihood (--emu-error)
+        for (mu, var), lab, c in ((o["best"], "emulator, best penalty", "C1"),
+                                  (o["med"], "emulator, MCMC median", "C2")):
+            s = np.sqrt(emu_var(var[0], o))
+            ax.plot(o["x"], mu[0], color=c, lw=2, label=lab)
+            ax.fill_between(o["x"], mu[0] - s, mu[0] + s, color=c, alpha=0.25)
+        ax.set(xlabel=meta["xlabel"], ylabel=meta["ylabel"],
+               title=f"Calibration: {name} ({len(ids)} runs)", xlim=(lo - 0.5, hi + 0.5))
+        if name == "gsmf":
+            ax.set(ylim=(o["y"].min() - 1.0, o["y"].max() + 0.7))
+        ax.legend(fontsize=8)
     fig.tight_layout(); fig.savefig(out / "calibration.png", dpi=150); plt.close(fig)
 
     import corner

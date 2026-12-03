@@ -1,0 +1,11 @@
+# Giodini et al. 2009, ApJ 703, 982 (arXiv:0904.0448), Table 2: mean f_gas,500 (and f_stars,500) in 5 bins of M500.
+# The f_gas values are from a combined sample of 41 X-ray groups/clusters with hydrostatic masses
+# (Vikhlinin+2006, Arnaud+2007, Sun+2009); errors are the standard deviation of the mean.
+# Cosmology: H0 = 72, Om = 0.258, OL = 0.742. Units: M500 [h72^-1 Msun]; f_gas,500 ~ h72^-3/2 (X-ray).
+# This is one of the two data sets in IllustrisTNG's halo gas fraction panel (Pillepich+2018a, Fig. 4).
+M500_h72,f_stars500,err_f_stars500,f_gas500,err_f_gas500
+2.1e13,0.062,0.005,0.074,0.028
+5.1e13,0.045,0.002,0.068,0.005
+1.2e14,0.036,0.004,0.080,0.003
+3.0e14,0.021,0.002,0.103,0.008
+7.1e14,0.019,0.002,0.123,0.007

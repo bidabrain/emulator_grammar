@@ -2,7 +2,10 @@
 
 Calibrates the 6 feedback parameters of SWIFT-LRD (Table 2, ColibrePressure
 model) with SWIFT-Emulator, against the z=0 galaxy stellar mass function (GSMF)
-of a 25 Mpc box.
+of a 25 Mpc box. Optionally, in any combination with the GSMF
+(`--observables`, off by default): the central black-hole mass vs M200c
+(Marasco+2021) and the halo gas fraction f_gas,500 vs M500c (Lovisari+2015,
+Giodini+2009; the data used by IllustrisTNG, Pillepich+2018a).
 
 ## Overview
 
@@ -13,6 +16,9 @@ of a 25 Mpc box.
 │ hypercube    │   │ (one per yml)│   │ catalogue    │   │ emulator YAML    │   │ fit to obs GSMF  │
 └──────────────┘   └──────────────┘   └──────────────┘   └──────────────────┘   └──────────────────┘
    design_parameters.json ─────────────────────────────────────────────────────┘ (parameters, sampling space)
+                                              │                                        ▲
+                                              └──→ measure_halos.py (optional) ────────┘
+                                                   M200c, M500c, f_gas,500, central M_BH
 ```
 
 ## Quick start (grammar cluster, end to end)
@@ -30,10 +36,17 @@ python measure_gsmf.py --pgalf-repo /home/dbi224/opt/pgalf_swift \
     --root-template "/gpfs/dbi224/swift_eagle_flamingo/pgalf/gsmf_runs/run_{id}" \
     --snapshot 274 --design design_gsmf/design_parameters.json \
     --out-dir gsmf_measured --aperture-kpc 0 50
+# Stage 4b (optional) halo observables for bh_mhalo / fgas, batch job (~1 min per run)
+sbatch --export=ALL,DESIGN=design_gsmf/design_parameters.json,OUT=halos_measured run_measure_halos.sbatch
 # Stage 5  emulator + calibration (pick one aperture)
 OMP_NUM_THREADS=4 PYTHONPATH=. python calibrate_gsmf.py \
     --design design_gsmf/design_parameters.json \
     --measured-dir gsmf_measured/ap_50kpc --out-dir calibration/ap_50kpc
+# Stage 5 with optional targets: --observables is any subset of gsmf,bh_mhalo,fgas
+OMP_NUM_THREADS=4 PYTHONPATH=. python calibrate_gsmf.py --observables gsmf,fgas \
+    --design design_gsmf/design_parameters.json \
+    --measured-dir gsmf_measured/ap_50kpc \
+    --measured-dir-fgas halos_measured/fgas --out-dir calibration/gsmf_fgas
 ```
 
 What to look at, in order:
@@ -260,6 +273,56 @@ handling h again.
 
 ---
 
+## Stage 4b — halo observables (`measure_halos.py`, optional)
+
+Needed only for the optional targets `bh_mhalo` and `fgas`. Run it in a batch
+job (`run_measure_halos.sbatch`; it reads ~2 GB of member particles per run):
+
+```bash
+sbatch run_measure_halos.sbatch     # defaults: Subgrid pilot design, OUT=halos_measured_subgrid
+sbatch --export=ALL,DESIGN=design_gsmf/design_parameters.json,OUT=halos_measured run_measure_halos.sbatch
+```
+
+Everything comes from the PGalF output of the z=0 snapshot; the SWIFT
+snapshot is not read.
+
+- **Haloes:** every GALCATALOG host with FoF mass > `--min-fof-mass`
+  (10^11.3 Msun). Hosts are matched to their FoF_halo_cat row by position and
+  mass (`fof_rows_of_hosts`). Only centrals: one row per host.
+- **Centre:** the GalCenter DM centre (`GALFIND.CENTER`, component `dmhalo`)
+  of the host's most massive subhalo (its centre of mass if missing).
+- **R200c, R500c:** all FoF member particles of the host (DM, gas, stars, BHs;
+  `FoF_member_particle`, read with `FoFMembers`, record sizes auto-detected
+  and checked against the catalogue masses) are sorted by periodic distance
+  from the centre; R_Δ is the first radius, going outward, where the mean
+  enclosed density falls below Δ ρ_crit(z), interpolated in log. Particles
+  inside the sphere but outside the FoF group are not counted (a few per cent:
+  the FoF b=0.2 surface lies outside R200c). If the density never falls below
+  Δ ρ_crit the halo is flagged `so_truncated`. On run_0 of the Subgrid pilot:
+  113 haloes, none truncated, median M500c/M200c = 0.79.
+- **Gas:** M_gas,500 = gas within R500c, both all gas (`mgas500_all`; as
+  IllustrisTNG, "cold and hot, ionized and neutral") and T > `--hot-tmin`
+  (10^5.5 K; `mgas500_hot`; temperature from NewDD's internal energy with a
+  fixed mean molecular weight). `--fgas-gas all|hot` chooses which goes into
+  the emulator file (default all).
+- **BH:** the most massive single BH of the central subhalo
+  (`subhalo_max_sink_mass` on GALFIND.DATA). The catalogue field `msink` sums
+  all BHs of a subhalo and is not used.
+- **Units:** the FoF header field `hubble` is H0 (69.33), so h = hubble/100;
+  outputs are physical Msun and kpc.
+- **Outputs:** `OUT/halos/run_<id>.csv` (host_id, fof_row, m_fof, m200c,
+  r200c_kpc, m500c, r500c_kpc, mgas500_all, mgas500_hot, fgas500_all,
+  fgas500_hot, mstar_ap, mbh, so_truncated) and the swiftemulator inputs
+  `OUT/bh_mhalo/run_<id>.yml` (`bh_mass_halo_mass`, median M_BH vs M200c,
+  `--bh-mhalo-bins` 11.5:13.75:0.25) and `OUT/fgas/run_<id>.yml`
+  (`gas_fraction_halo_mass`, median f_gas,500 vs M500c, `--fgas-bins`
+  12.0:13.5:0.5; a 25 cMpc box has only ~6 haloes above M500c = 10^12.5).
+  Each median has a bootstrap error in log10, stored as asymmetric linear
+  [lower, upper] so that swiftemulator's log conversion returns exactly that
+  error. Bins with fewer than `--min-count` (3) haloes are left out.
+
+---
+
 ## Stage 5 — train + calibrate (`calibrate_gsmf.py`)
 
 Reads the parameters and the GSMFs of one aperture, trains a GP emulator, then
@@ -291,11 +354,56 @@ PYTHONPATH=. python calibrate_gsmf.py \
   formula of swiftemulator's `L2PenaltyCalculator`, `min(((obs − model)/offset)², 1)`,
   averaged over the fit range (`--penalty-offset`, default 0.2 dex).
 - **MCMC:** emcee with a uniform prior on the parameter box and a Gaussian
-  likelihood in log φ, variance = emulator variance + `--obs-sigma²` (default
-  0.1 dex); the walkers start around the best penalty point.
+  likelihood in log φ, variance = σ_emu² + `--obs-sigma²` (default 0.1 dex);
+  the walkers start around the best penalty point. `--emu-error` sets σ_emu:
+  `loo` (default) = constant leave-one-out rms; `gp` = GP predictive std;
+  `gp-scaled` = GP std × k with k fitted to the LOO residuals (χ²/bin = 1).
+  On the 6 Subgrid pilot runs the raw GP variance was too small
+  (rms(z) = 1.32, k = 1.63), hence the `loo` default.
+  `--normalize-bins` (default on) divides the log-likelihood of each observable
+  by its number of bins (`gaussian_loglike`), as FLAMINGO does: the target is a
+  smooth fit sampled every `--grid-step`, so without it the posterior width
+  depends on the grid; with it the posterior is ~√N_bins wider, and further
+  observables can be added as extra `gaussian_loglike` terms with equal weight.
 - **Observations:** Driver+2022 GAMA DR4 double Schechter (H0=70), converted
   with `--hubble` (default 0.6933; M ∝ h⁻², φ ∝ h³) to match the physical units
-  of Stage 4.
+  of Stage 4, plus `--driver-renorm` (default 0.0807 dex): Driver+22 Tables 6
+  and 7 exclude the renormalisation of GAMA to the SDSS volume (×1.159) and
+  the evolution to z=0 (×1.039), which their Section 6 says to add (COLIBRE
+  does). No Eddington-bias scatter is added to the simulated M*: the Table 7
+  fit was made with dffit/MML from per-galaxy mass errors and is already
+  corrected for it (and in 8.5–11.0 the effect is < 0.005 dex). Revisit this
+  if the target is switched to the Table 6 binned values or the fit range is
+  extended above 10^11.1.
+- **Optional targets (`--observables`):** any subset of `gsmf`, `bh_mhalo`,
+  `fgas` (default `gsmf`; the halo targets need Stage 4b and
+  `--measured-dir-bh-mhalo` / `--measured-dir-fgas`). Each observable gets its
+  own emulator, LOO check and `--emu-error` treatment; only runs that have
+  every selected observable are used. The penalty is the mean over the
+  observables, the log-likelihood the sum of one `gaussian_loglike` term per
+  observable (bin-normalised, so each observable weighs the same). With only
+  `gsmf` the results are identical to the GSMF-only version (checked).
+  The targets live in `observations.py`, the tables in `obs_data/`:
+  - `bh_mhalo`: Marasco+2021 (arXiv:2105.10508) Table 1, 55 galaxies with
+    dynamical BH masses and M200c (Planck 2013; converted M200c ∝ h⁻¹). Median
+    log M_BH in each simulation M200c bin with ≥ `--min-count-bh-mhalo` (3)
+    galaxies; σ_obs = bootstrap error ⊕ `--obs-syst-bh-mhalo` (0.3 dex;
+    dynamical samples favour massive BHs, Shankar+2016). Fit range
+    `--fit-range-bh-mhalo` 11.5–13.5.
+  - `fgas`: Lovisari+2015 Table 2 (20 X-ray groups, M500 = 2–14×10^13 h70⁻¹)
+    and Giodini+2009 Table 2 (binned, M500 < 2×10^14), the data of
+    IllustrisTNG's gas-fraction panel. Hydrostatic masses; `--fgas-hse-bias`
+    b (default 1 = none, as TNG; FLAMINGO used 0.74) shifts M500 → M500/b.
+    M ∝ h⁻¹, f_gas ∝ h⁻³ᐟ² (X-ray). A line log f = a + b (log M500 − 13.5)
+    with intrinsic scatter is fitted and evaluated at the simulation M500c
+    bins; σ_obs = fit error ⊕ `--obs-syst-fgas` (0.15 dex). Fit range
+    `--fit-range-fgas` 12.0–13.5. The data start at ~2×10^13, so this is an
+    extrapolation for most of our haloes; IllustrisTNG used these data only as
+    a "rough guideline".
+  - Caveat: of the AGN parameters only the BH seed mass is varied in the
+    current design. BH masses and group gas fractions depend mainly on the AGN
+    coupling efficiency and heating temperature, so these targets constrain
+    the present 6 parameters weakly.
 - **Outputs:** `summary.json` (runs used, LOO rms, best penalty point, MCMC
   16/50/84%, both in sampling space and as SWIFT values), `penalty_scan_top.csv`,
   `loo_crosscheck.csv`, `mcmc_chain.npz`, `bestfit_penalty.yml` /
@@ -323,7 +431,10 @@ PYTHONPATH=. python calibrate_gsmf.py \
 | `gsmf_parameters.py`         | names / ranges / log transforms of the 6 parameters (shared by Stages 1 and 5) |
 | `run_pgalf_gsmf.sbatch`      | Stage 3: PGalF on each run's z=0 snapshot (job array) |
 | `measure_gsmf.py`            | Stage 4: pgalf catalogue → emulator GSMF YAML |
-| `calibrate_gsmf.py`          | Stage 5: GP emulator + penalty scan + MCMC, writes best-fit SWIFT parameter files |
+| `measure_halos.py`           | Stage 4b (optional): M200c, M500c, f_gas,500, central M_BH per halo → emulator YAMLs for `bh_mhalo`, `fgas` |
+| `run_measure_halos.sbatch`   | Stage 4b batch job |
+| `calibrate_gsmf.py`          | Stage 5: one GP emulator per observable + penalty scan + MCMC, writes best-fit SWIFT parameter files |
+| `observations.py`, `obs_data/` | observational targets: Driver+2022, Marasco+2021, Lovisari+2015, Giodini+2009 |
 | `design_gsmf/`               | Stage 1 outputs (run_*.yml, design_parameters.json, corner plot) |
 | `gsmf_measured/`             | Stage 4 outputs (one GSMF YAML per run) |
 | `calibration/`               | Stage 5 outputs (one subdirectory per aperture) |
