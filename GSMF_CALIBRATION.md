@@ -26,7 +26,7 @@ Giodini+2009; the data used by IllustrisTNG, Pillepich+2018a).
 ```bash
 cd /gpfs/dbi224/swift_eagle_flamingo/calibration/emulator_grammar
 # Stage 1  parameter design (run ONCE: re-running re-samples and overwrites design_gsmf/)
-PYTHONPATH=. python design_gsmf.py templet.yml
+PYTHONPATH=. python design_gsmf.py --spec bprime --n 40 --seed 2034 --base templet.yml --out design_gsmf_v2
 # Stage 2  setup_runs.py builds the run directories and submits SWIFT; wait until every
 #          run has written the same z=0 snapshot (e.g. flamingo_0274.hdf5)
 # Stage 3  PGalF, one array task per run (~30 min per run)
@@ -114,25 +114,36 @@ Training also needs `george`, `SALib`, `corner` and `emcee`.
 
 ```bash
 cd /gpfs/dbi224/swift_eagle_flamingo/calibration/emulator_grammar
-PYTHONPATH=. python3 design_gsmf.py [/path/to/base.yml]
+PYTHONPATH=. python design_gsmf.py --spec bprime --n 40 --seed 2034 \
+    --base templet.yml --out design_gsmf_v2
 ```
 
-- The base template defaults to `./templet.yml` and can be overridden by the
-  argument. `SNII_energy_fraction_model` in the template must be
-  `ColibrePressure`.
-- Outputs in `design_gsmf/`:
-  - `run_0.yml … run_47.yml` — 48 SWIFT parameter files (base with the 6 keys overwritten)
-  - `design_parameters.json` — the 48 parameter sets (**sampling space**: the log parameters are stored as log10)
-  - `design_gsmf_corner.png` — sample distribution
-- To change the number of samples, edit `number_of_simulations` at the top of
-  `design_gsmf.py`. To change parameter names / ranges / log sampling, edit
-  `gsmf_parameters.py` (`SPEC`, `TRANSFORMS`); Stage 5 reads the same module,
-  so the two always agree.
-
-> ⚠ Re-running **re-samples and overwrites** `run_*.yml` and
-> `design_parameters.json`. Once simulations have started from a set of files,
-> do not run this script again, or parameters and simulations will no longer
-> match.
+- `--spec` picks a parameter set from `gsmf_parameters.py` (`RANGES`):
+  - `pilot`: the 6 parameters and ranges of the 6-point pilot designs
+    (`design_gsmf/`, `design_gsmf_subgrid/`), kept for reproducibility;
+  - `bprime` (2026-12-03): 7 parameters, the pilot six plus the AGN
+    `SPINJETAGN:coupling_efficiency` ε_f [0.03, 0.5] (log), with f_E,max
+    [0.5, 5], f_E,min [0.05, 0.3], log M_seed [4.5, 6] (reasons in the module
+    docstring).
+- `--n` points, `--seed` for a reproducible maximin hypercube, `--first-id`
+  to start the run ids above 0, `--base` the SWIFT template (its
+  `SNII_energy_fraction_model` must be `ColibrePressure`; every design
+  parameter must already be in it).
+- Outputs in the **new** directory `--out` (the script refuses an existing
+  one, so a design can never be overwritten):
+  - `run_<id>.yml` — SWIFT parameter files (base with the design keys set)
+  - `design_parameters.json` — the parameter sets in **sampling space** (log
+    parameters as log10)
+  - `design_spec.json` — the parameter set used (names, limits, log-sampled
+    ones, seed, base file)
+  - `design_corner.png` — sample distribution
+- `--base` can be any SWIFT template with the same parameters, e.g. one for a
+  different box or resolution. If the mass resolution changes, scale the four
+  softenings with the mean particle spacing (∝ m^(1/3); 8× the particle mass
+  → softenings ×2).
+- The seed: compare a few seeds by the largest correlation between two
+  parameters and keep the lowest; for a 40-point bprime design seed 2034
+  gives 0.22 (seed 2026: 0.39, median over 40 seeds 0.31).
 
 ---
 

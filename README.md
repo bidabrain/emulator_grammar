@@ -45,7 +45,7 @@ Stage 1 and Stage 5.
 ```bash
 cd /gpfs/dbi224/swift_eagle_flamingo/calibration/emulator_grammar
 # 1. design (ONCE: re-running re-samples and overwrites design_gsmf/)
-PYTHONPATH=. python design_gsmf.py templet.yml
+PYTHONPATH=. python design_gsmf.py --spec bprime --n 40 --seed 2034 --base templet.yml --out design_gsmf_v2
 # 2. set up + run SWIFT for every run_X.yml (setup_runs.py, Stage 2 below);
 #    wait until every run has its z=0 snapshot (same number, e.g. flamingo_0274.hdf5)
 # 3. galaxy finder, one array task per run (PGalF, all 4 stages, last snapshot)

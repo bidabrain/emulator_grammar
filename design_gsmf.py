@@ -1,77 +1,98 @@
+#!/usr/bin/env python3
 """
-Latin-hypercube parameter sweep for z=0 GSMF calibration of the dual-channel
-(thermal + kinetic) SN feedback + spin-jet AGN model (base: flamingo.yml,
-25 Mpc box, SNII_energy_fraction_model = ColibrePressure).
+Stage 1 of the calibration: Latin-hypercube design of the feedback parameters.
 
-Varies the 6 calibration knobs of Table 2 (Chaikin+2026 ColibrePressure f_E):
+Writes, into a NEW directory (--out; refuses to overwrite an existing one):
+    run_<id>.yml            SWIFT parameter file = --base with the design
+                            parameters replaced (SWIFT values)
+    design_parameters.json  {id: {parameter: value}} in SAMPLING space (log10
+                            for the log-sampled parameters, see
+                            gsmf_parameters.LOG_PARAMS); Stages 4-5 read it
+    design_spec.json        the parameter set used: names, limits, which are
+                            log-sampled, seed, base file; calibrate_gsmf.py
+                            takes its prior box from here
+    design_corner.png       the design points
 
-    EAGLEFeedback:SNII_f_kinetic                        f_kin     kinetic/thermal split
-    EAGLEFeedback:SNII_delta_T_K                        dT_SNe    thermal-channel heating dT  (log-sampled)
-    EAGLEFeedback:SNII_energy_fraction_min              f_E,min   floor  (low-P stars)
-    EAGLEFeedback:SNII_energy_fraction_max              f_E,max   ceiling(high-P stars)
-    EAGLEFeedback:SNII_energy_fraction_P_pivot_K_p_cm3  P_pivot   logistic pivot          (log-sampled)
-    SPINJETAGN:subgrid_seed_mass_Msun                  M_seed    BH seed mass            (log-sampled)
+Parameter sets (--spec, defined in gsmf_parameters.py):
+    pilot   the 6 parameters / ranges of the 6-point pilot designs
+    bprime  7 parameters: + AGN coupling efficiency; f_E,max [0.5, 5],
+            f_E,min [0.05, 0.3], log M_seed [4.5, 6]
 
-Everything else in flamingo.yml is held FIXED (sigma_P=0.3, delta_v=50 km/s,
-coupling_efficiency, etc.). The f_E model is already ColibrePressure in the
-base file, so the PowerLaw knobs (n_0, n_n, Z_0, ...) are inert and untouched.
+    # 40-point 7-parameter design
+    PYTHONPATH=. python design_gsmf.py --spec bprime --n 40 --seed 2034 \\
+        --base templet.yml --out design_gsmf_v2
 
-    pip install swiftemulator          # once
-    python design_gsmf.py [/path/to/flamingo.yml]
+    # the original pilot design (6 points, pilot ranges, 25 cMpc template)
+    PYTHONPATH=. python design_gsmf.py --spec pilot --n 6 --base templet.yml --out design_gsmf_new
 
-Produces N SWIFT .yml files under ./design_gsmf/ (base .yml with the 6 swept
-keys overwritten), a corner plot, and design_parameters.json (needed later to
-train the emulator). Run SWIFT once per file, then measure the z=0 GSMF of each
-run and train the emulator on {design_parameters.json, per-run GSMF}.
+Run ids are 0..n-1 (+ --first-id). The hypercube is pyDOE's maximin LHS via
+swiftemulator.design.latin, made reproducible with --seed.
 """
 
-import sys
+import argparse
 import json
 from pathlib import Path
 
+import numpy as np
+import yaml
+
 from swiftemulator.design import latin
 from swiftemulator.io.swift import write_parameter_files
-from gsmf_parameters import SPEC, TRANSFORMS
+from gsmf_parameters import LOG_PARAMS, RANGES, get_spec, transforms_for
 
-# Default to the real 25 Mpc config; override with argv[1] if given.
-_default_base = Path("./templet.yml")
-base_parameter_file = Path(sys.argv[1]) if len(sys.argv) > 1 else _default_base
 
-number_of_simulations = 6          # ~8 x number_of_parameters (6)
-output_path = Path("design_gsmf")
-output_path.mkdir(exist_ok=True)
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--spec", choices=sorted(RANGES), default="pilot", help="parameter set")
+    p.add_argument("--n", type=int, required=True, help="number of design points (simulations)")
+    p.add_argument("--out", type=Path, required=True, help="NEW output directory")
+    p.add_argument("--base", type=Path, default=Path("templet.yml"), help="SWIFT template .yml")
+    p.add_argument("--seed", type=int, default=2026, help="random seed of the hypercube")
+    p.add_argument("--first-id", type=int, default=0, help="id of the first run")
+    args = p.parse_args()
 
-# Names, ranges and log transforms live in gsmf_parameters.py (shared with
-# calibrate_gsmf.py, Stage 5).
-spec = SPEC
-parameter_transforms = TRANSFORMS
+    if args.out.exists():
+        raise SystemExit(f"{args.out} exists; choose a new --out (existing designs are never overwritten)")
+    if not args.base.exists():
+        raise SystemExit(f"base parameter file {args.base} not found")
+    spec = get_spec(args.spec)
+    names = spec.parameter_names
+    base = yaml.safe_load(args.base.read_text())
+    for n in names:
+        sec, key = n.split(":")
+        if key not in (base.get(sec) or {}):
+            raise SystemExit(f"{n} is not in {args.base}")
 
-model_parameters = latin.create_hypercube(
-    model_specification=spec,
-    number_of_samples=number_of_simulations,
-)
+    np.random.seed(args.seed)                    # pyDOE's lhs draws from numpy's global state
+    mp = latin.create_hypercube(model_specification=spec, number_of_samples=args.n)
+    if args.first_id:
+        mp.model_parameters = {str(int(k) + args.first_id): v for k, v in mp.model_parameters.items()}
+    params = mp.model_parameters
 
-model_parameters.plot_model(
-    model_specification=spec,
-    filename=output_path / "design_gsmf_corner.png",
-    corner_kwargs=dict(bins=5),
-)
+    # min <= max for the ColibrePressure energy fractions
+    lo = "EAGLEFeedback:SNII_energy_fraction_min"
+    hi = "EAGLEFeedback:SNII_energy_fraction_max"
+    bad = [k for k, v in params.items() if lo in v and hi in v and v[lo] > v[hi]]
+    if bad:
+        raise SystemExit(f"runs {bad}: f_E,min > f_E,max; fix the ranges in gsmf_parameters.py")
 
-write_parameter_files(
-    filenames={
-        key: output_path / f"run_{key}.yml"
-        for key in model_parameters.model_parameters.keys()
-    },
-    model_parameters=model_parameters,
-    parameter_transforms=parameter_transforms,
-    base_parameter_file=base_parameter_file,
-)
+    args.out.mkdir(parents=True)
+    mp.plot_model(model_specification=spec, filename=args.out / "design_corner.png",
+                  corner_kwargs=dict(bins=8))
+    write_parameter_files(filenames={k: args.out / f"run_{k}.yml" for k in params},
+                          model_parameters=mp, parameter_transforms=transforms_for(names),
+                          base_parameter_file=args.base)
+    (args.out / "design_parameters.json").write_text(json.dumps(params, indent=2))
+    (args.out / "design_spec.json").write_text(json.dumps({
+        "spec": args.spec, "parameter_names": names,
+        "parameter_limits": [list(map(float, l)) for l in spec.parameter_limits],
+        "log_sampled": [n for n in names if n in LOG_PARAMS],
+        "n": args.n, "seed": args.seed, "first_id": args.first_id,
+        "base_parameter_file": str(args.base.resolve())}, indent=2))
+    print(f"spec {args.spec}: {len(names)} parameters, {args.n} points, seed {args.seed}")
+    print(f"base config : {args.base}")
+    print(f"wrote {args.out}/: run_*.yml, design_parameters.json, design_spec.json, design_corner.png")
 
-# Saved in SAMPLING space (log10 for the 3 log-sampled params). Keep the SAME
-# space when training the emulator so predictions map back correctly.
-with open(output_path / "design_parameters.json", "w") as fh:
-    json.dump(model_parameters.model_parameters, fh, indent=2)
 
-print(f"Base config : {base_parameter_file}")
-print(f"Wrote {number_of_simulations} parameter files + corner plot to {output_path}/")
-print("Next: run SWIFT per run_<id>.yml; params saved in design_parameters.json")
+if __name__ == "__main__":
+    main()

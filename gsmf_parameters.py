@@ -1,54 +1,100 @@
 """
-The 6 GSMF calibration parameters, shared by design_gsmf.py (Stage 1) and
-calibrate_gsmf.py (Stage 5) so the two always use the same names, ranges and
-sampling space.
+Calibration parameters and their prior ranges, shared by design_gsmf.py
+(Stage 1) and calibrate_gsmf.py (Stage 5) so the two always use the same
+names, ranges and sampling space.
 
-Values are in SAMPLING space: delta_T_K, P_pivot and M_seed are log10, the
-other three linear. TRANSFORMS maps sampling space to the value SWIFT reads.
+Values are in SAMPLING space: the parameters listed in LOG_PARAMS are sampled
+uniformly in log10 (their limits are log10 values); TRANSFORMS maps sampling
+space to the value SWIFT reads.
+
+Range sets (select with --spec in design_gsmf.py; design_gsmf.py saves the set
+it used as design_spec.json next to the design, and calibrate_gsmf.py reads
+the prior box from there):
+
+  pilot   the 6 parameters and ranges of the 6-point pilot designs
+          (design_gsmf/, design_gsmf_subgrid/). Kept unchanged for
+          reproducibility. SPEC = the pilot set.
+  bprime  7 parameters (2026-12-03): the 6 pilot parameters plus the AGN
+          coupling efficiency, with ranges revised from the pilot results:
+          f_E,max [0.4, 10] -> [0.5, 5]  (the 4 pilot runs with f_E,max >= 5
+                                          all miss the GSMF; COLIBRE 4, EAGLE 3)
+          f_E,min [0.05, 0.4] -> [0.05, 0.3]  (COLIBRE m7 0.1, EAGLE 0.3;
+                                          lower resolution favours lower values)
+          log M_seed [4, 6] -> [4.5, 6]  (seeds <= 1e4.7 give BH masses 1-1.7 dex
+                                          below Marasco+21)
+          coupling_efficiency eps_f [0.03, 0.5], log  (was fixed at 0.15; sets
+                                          the BH mass normalisation)
+          f_kin, Delta T_SN and P_pivot unchanged (not constrained by the pilot).
 """
 
 from swiftemulator import ModelSpecification
 
 # Keys MUST match flamingo.yml (section:key).
 #
-# f_E,min and f_E,max ranges are kept NON-OVERLAPPING ([.., 0.4] and [0.4, ..])
-# so that SNII_energy_fraction_min <= max for EVERY Latin-hypercube sample
-# (the ColibrePressure logistic requires min <= max).
-#
-# delta_T_K, P_pivot and M_seed span orders of magnitude -> sampled uniformly in
-# log10 (parameter_limits are log10 values) and transformed to linear on write.
-SPEC = ModelSpecification(
-    number_of_parameters=6,
-    parameter_names=[
-        "EAGLEFeedback:SNII_f_kinetic",
-        "EAGLEFeedback:SNII_delta_T_K",                       # log10-sampled
-        "EAGLEFeedback:SNII_energy_fraction_min",
-        "EAGLEFeedback:SNII_energy_fraction_max",
-        "EAGLEFeedback:SNII_energy_fraction_P_pivot_K_p_cm3",  # log10-sampled
-        "SPINJETAGN:subgrid_seed_mass_Msun",                  # log10-sampled
-    ],
-    parameter_printable_names=[
-        r"$f_{\rm kin}$",
-        r"$\log_{10}\,\Delta T_{\rm SNe}\,[{\rm K}]$",
-        r"$f_{\rm E,min}$",
-        r"$f_{\rm E,max}$",
-        r"$\log_{10}\,P_{\rm pivot}\,[{\rm K\,cm^{-3}}]$",
-        r"$\log_{10}\,M_{\rm seed}\,[M_\odot]$",
-    ],
-    parameter_limits=[
-        [0.0, 1.0],      # f_kin        (current 0.3)      0=pure thermal, 1=pure kinetic
-        [6.5, 8.0],      # log10 dT_SNe (current ~10^6.54; EAGLE 10^7.5)
-        [0.05, 0.4],     # f_E,min      (current 0.1)      floor,   <= f_E,max
-        [0.4, 10.0],     # f_E,max      (current 0.4)      ceiling, >= f_E,min
-        [2.5, 4.5],      # log10 P_pivot(current 8e3 -> 10^3.9; COLIBRE ~10^3.4)
-        [4.0, 6.0],      # log10 M_seed (current 1e5 -> 10^5)
-    ],
+# f_E,min and f_E,max ranges are kept NON-OVERLAPPING (max of f_E,min <= min of
+# f_E,max) so that SNII_energy_fraction_min <= max for EVERY Latin-hypercube
+# sample (the ColibrePressure logistic requires min <= max).
+LOG_PARAMS = (
+    "EAGLEFeedback:SNII_delta_T_K",
+    "EAGLEFeedback:SNII_energy_fraction_P_pivot_K_p_cm3",
+    "SPINJETAGN:subgrid_seed_mass_Msun",
+    "SPINJETAGN:coupling_efficiency",
 )
 
-# Transform keys are the FULL "section:key" (write_parameter_files matches the
-# full name, not the bare key).
-TRANSFORMS = {
-    "EAGLEFeedback:SNII_delta_T_K": lambda x: 10.0 ** x,
-    "EAGLEFeedback:SNII_energy_fraction_P_pivot_K_p_cm3": lambda x: 10.0 ** x,
-    "SPINJETAGN:subgrid_seed_mass_Msun": lambda x: 10.0 ** x,
+_LABELS = {
+    "EAGLEFeedback:SNII_f_kinetic": r"$f_{\rm kin}$",
+    "EAGLEFeedback:SNII_delta_T_K": r"$\log_{10}\,\Delta T_{\rm SNe}\,[{\rm K}]$",
+    "EAGLEFeedback:SNII_energy_fraction_min": r"$f_{\rm E,min}$",
+    "EAGLEFeedback:SNII_energy_fraction_max": r"$f_{\rm E,max}$",
+    "EAGLEFeedback:SNII_energy_fraction_P_pivot_K_p_cm3": r"$\log_{10}\,P_{\rm pivot}\,[{\rm K\,cm^{-3}}]$",
+    "SPINJETAGN:subgrid_seed_mass_Msun": r"$\log_{10}\,M_{\rm seed}\,[M_\odot]$",
+    "SPINJETAGN:coupling_efficiency": r"$\log_{10}\,\epsilon_{\rm f}$",
 }
+
+RANGES = {
+    "pilot": {
+        "EAGLEFeedback:SNII_f_kinetic": [0.0, 1.0],        # template 0.3; 0 = thermal, 1 = kinetic
+        "EAGLEFeedback:SNII_delta_T_K": [6.5, 8.0],        # log10; template ~10^6.54, EAGLE 10^7.5
+        "EAGLEFeedback:SNII_energy_fraction_min": [0.05, 0.4],   # template 0.1, <= f_E,max
+        "EAGLEFeedback:SNII_energy_fraction_max": [0.4, 10.0],   # template 0.4, >= f_E,min
+        "EAGLEFeedback:SNII_energy_fraction_P_pivot_K_p_cm3": [2.5, 4.5],  # log10; template 10^3.9
+        "SPINJETAGN:subgrid_seed_mass_Msun": [4.0, 6.0],   # log10; template 10^5
+    },
+    "bprime": {
+        "EAGLEFeedback:SNII_f_kinetic": [0.0, 1.0],
+        "EAGLEFeedback:SNII_delta_T_K": [6.5, 8.0],
+        "EAGLEFeedback:SNII_energy_fraction_min": [0.05, 0.3],
+        "EAGLEFeedback:SNII_energy_fraction_max": [0.5, 5.0],
+        "EAGLEFeedback:SNII_energy_fraction_P_pivot_K_p_cm3": [2.5, 4.5],
+        "SPINJETAGN:subgrid_seed_mass_Msun": [4.5, 6.0],
+        "SPINJETAGN:coupling_efficiency": [-1.523, -0.301],  # log10 of [0.03, 0.5]; template 0.15
+    },
+}
+
+
+def make_spec(ranges):
+    """ModelSpecification from {section:key: [lo, hi]} (sampling space)."""
+    names = list(ranges)
+    return ModelSpecification(
+        number_of_parameters=len(names),
+        parameter_names=names,
+        parameter_printable_names=[_LABELS[n] for n in names],
+        parameter_limits=[list(map(float, ranges[n])) for n in names],
+    )
+
+
+def get_spec(name):
+    if name not in RANGES:
+        raise ValueError(f"unknown parameter set {name!r}; choose from {list(RANGES)}")
+    return make_spec(RANGES[name])
+
+
+def transforms_for(names):
+    """Sampling space -> SWIFT value. Transform keys are the FULL "section:key"
+    (write_parameter_files matches the full name, not the bare key)."""
+    return {n: (lambda x: 10.0 ** x) for n in names if n in LOG_PARAMS}
+
+
+# The pilot set, as before (used when no design_spec.json is given).
+SPEC = get_spec("pilot")
+TRANSFORMS = transforms_for(SPEC.parameter_names)
