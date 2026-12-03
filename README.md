@@ -18,8 +18,9 @@ Dcumentation is available at [ReadTheDocs](https://swiftemulator.readthedocs.io/
 GSMF Calibration Pipeline (this fork)
 -------------------------------------
 
-This fork adds a pipeline that calibrates the 6 SWIFT feedback parameters
-(dual-channel thermal+kinetic SN + spin-jet AGN, `ColibrePressure` f_E model)
+This fork adds a pipeline that calibrates SWIFT feedback parameters (6 in
+the pilot set, 7 in the `bprime` set; dual-channel thermal+kinetic SN +
+spin-jet AGN, `ColibrePressure` f_E model)
 against the **z=0 galaxy stellar mass function (GSMF)** of a 25 Mpc box, using
 the same emulator method as COLIBRE (Chaikin et al. 2026) / FLAMINGO
 (Kugel et al. 2023). Two halo-based targets can be added in any combination
@@ -38,7 +39,13 @@ design_gsmf.py  ->  setup_runs.py  ->  SWIFT  ->  run_pgalf_gsmf.sbatch  ->  mea
 ```
 
 Parameter names, ranges and log-sampling live in `gsmf_parameters.py`, shared by
-Stage 1 and Stage 5.
+Stage 1 and Stage 5. It holds named parameter sets (`RANGES`): `pilot` (the 6
+parameters of the pilot designs, unchanged, also exported as `SPEC`) and
+`bprime` (7 parameters: + AGN coupling efficiency, narrowed f_E,min/f_E,max
+and M_seed ranges). `design_gsmf.py --spec <set>` picks one and writes it to
+`design_spec.json` in the design directory. Note: `calibrate_gsmf.py` still
+uses `SPEC` (the pilot set); reading the set from `design_spec.json` is the
+next change, needed before calibrating a `bprime` design.
 
 ### Quick start on the grammar cluster
 
@@ -76,9 +83,11 @@ before trusting the calibration. A test of the whole chain on the 6-point Zdep
 pilot (`SUFFIX=_Zdep`, 5 runs at z=0) runs end to end; with so few runs it only
 validates the code.
 
-The 6 calibrated knobs (see `design_gsmf.py`): `SNII_f_kinetic`, `SNII_delta_T_K`,
+The calibrated knobs: `SNII_f_kinetic`, `SNII_delta_T_K`,
 `SNII_energy_fraction_min/max`, `SNII_energy_fraction_P_pivot_K_p_cm3`,
-`SPINJETAGN:subgrid_seed_mass_Msun`.
+`SPINJETAGN:subgrid_seed_mass_Msun` (pilot set), plus
+`SPINJETAGN:coupling_efficiency` in the `bprime` set. Ranges: see the table in
+[`GSMF_CALIBRATION.md`](GSMF_CALIBRATION.md).
 
 **Stage 0 — environment** (once)
 

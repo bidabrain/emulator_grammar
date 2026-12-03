@@ -1,7 +1,7 @@
 # z=0 GSMF calibration workflow (dual-channel SN feedback + spin-jet AGN)
 
-Calibrates the 6 feedback parameters of SWIFT-LRD (Table 2, ColibrePressure
-model) with SWIFT-Emulator, against the z=0 galaxy stellar mass function (GSMF)
+Calibrates the feedback parameters of SWIFT-LRD (Table 2, ColibrePressure
+model; 6 in the pilot set, 7 in the `bprime` set) with SWIFT-Emulator, against the z=0 galaxy stellar mass function (GSMF)
 of a 25 Mpc box. Optionally, in any combination with the GSMF
 (`--observables`, off by default): the central black-hole mass vs M200c
 (Marasco+2021) and the halo gas fraction f_gas,500 vs M500c (Lovisari+2015,
@@ -78,20 +78,39 @@ OMP_NUM_THREADS=4 PYTHONPATH=. python calibrate_gsmf.py \
 
 ---
 
-The 6 calibrated parameters (everything else fixed; defined in `gsmf_parameters.py`):
+The calibrated parameters (everything else fixed). They are defined in
+`gsmf_parameters.py` as named sets in `RANGES`; `design_gsmf.py --spec` picks
+one:
 
-| Table 2 symbol | yaml key                                             | range         | sampling |
-|----------------|------------------------------------------------------|---------------|----------|
-| f_kin          | `EAGLEFeedback:SNII_f_kinetic`                       | [0, 1]        | linear   |
-| ΔT_SNe         | `EAGLEFeedback:SNII_delta_T_K`                       | 10^[6.5, 8.0] | **log**  |
-| f_E,min        | `EAGLEFeedback:SNII_energy_fraction_min`             | [0.05, 0.4]   | linear   |
-| f_E,max        | `EAGLEFeedback:SNII_energy_fraction_max`             | [0.4, 10.0]   | linear   |
-| P_pivot        | `EAGLEFeedback:SNII_energy_fraction_P_pivot_K_p_cm3` | 10^[2.5, 4.5] | **log**  |
-| M_seed         | `SPINJETAGN:subgrid_seed_mass_Msun`                  | 10^[4, 6]     | **log**  |
+| Table 2 symbol | yaml key                                             | `pilot` range | `bprime` range | sampling |
+|----------------|------------------------------------------------------|---------------|----------------|----------|
+| f_kin          | `EAGLEFeedback:SNII_f_kinetic`                       | [0, 1]        | [0, 1]         | linear   |
+| ΔT_SNe         | `EAGLEFeedback:SNII_delta_T_K`                       | 10^[6.5, 8.0] | 10^[6.5, 8.0]  | **log**  |
+| f_E,min        | `EAGLEFeedback:SNII_energy_fraction_min`             | [0.05, 0.4]   | [0.05, 0.3]    | linear   |
+| f_E,max        | `EAGLEFeedback:SNII_energy_fraction_max`             | [0.4, 10.0]   | [0.5, 5.0]     | linear   |
+| P_pivot        | `EAGLEFeedback:SNII_energy_fraction_P_pivot_K_p_cm3` | 10^[2.5, 4.5] | 10^[2.5, 4.5]  | **log**  |
+| M_seed         | `SPINJETAGN:subgrid_seed_mass_Msun`                  | 10^[4, 6]     | 10^[4.5, 6]    | **log**  |
+| ε_f            | `SPINJETAGN:coupling_efficiency`                     | fixed 0.15    | [0.03, 0.5]    | **log**  |
 
-> The `f_E,min` / `f_E,max` ranges deliberately do not overlap (···0.4] and
-> [0.4···), so every sample has `f_E,min ≤ f_E,max` (required by the
-> ColibrePressure logistic).
+- `pilot`: the ranges of the 6-point pilot designs (`design_gsmf/`,
+  `design_gsmf_subgrid/`), unchanged so the pilot can be reproduced. It is
+  also exported as `SPEC` / `TRANSFORMS`, which `calibrate_gsmf.py` still
+  uses.
+- `bprime` (2026-12-03): from the pilot results, f_E,max ≥ 5 always misses
+  the GSMF (COLIBRE 4, EAGLE 3), seeds ≤ 10^4.7 give BH masses 1–1.7 dex
+  below Marasco+21, f_E,min is narrowed towards the COLIBRE/EAGLE values, and
+  the AGN coupling efficiency is added because it sets the BH mass
+  normalisation (needed for the `bh_mhalo` and `fgas` targets).
+- Log-sampled parameters are listed in `LOG_PARAMS`; their limits are log10
+  values and `transforms_for()` converts them to SWIFT values (10^x).
+- In both sets the `f_E,min` and `f_E,max` ranges do not overlap, so every
+  sample has `f_E,min ≤ f_E,max` (required by the ColibrePressure logistic);
+  `design_gsmf.py` also checks this.
+- To add a set, add an entry to `RANGES` (and a label in `_LABELS` for a new
+  parameter); do not edit an existing set once runs were made from it.
+- **Not done yet:** `calibrate_gsmf.py` uses `SPEC` (the pilot set). Before a
+  `bprime` design can be calibrated it must read the parameter names and
+  prior box from the design's `design_spec.json`.
 
 ---
 
@@ -447,7 +466,7 @@ PYTHONPATH=. python calibrate_gsmf.py \
 | File | Purpose |
 |------|---------|
 | `design_gsmf.py`             | Stage 1: Latin hypercube → 48 SWIFT parameter files |
-| `gsmf_parameters.py`         | names / ranges / log transforms of the 6 parameters (shared by Stages 1 and 5) |
+| `gsmf_parameters.py`         | named parameter sets (`pilot`, `bprime`): names, ranges, log sampling (shared by Stages 1 and 5) |
 | `run_pgalf_gsmf.sbatch`      | Stage 3: PGalF on each run's z=0 snapshot (job array) |
 | `measure_gsmf.py`            | Stage 4: pgalf catalogue → emulator GSMF YAML |
 | `measure_halos.py`           | Stage 4b (optional): M200c, M500c, f_gas,500, central M_BH per halo → emulator YAMLs for `bh_mhalo`, `fgas` |
