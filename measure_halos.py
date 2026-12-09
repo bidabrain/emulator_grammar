@@ -15,7 +15,11 @@ For every run in the design, at the z=0 snapshot:
      members are counted: particles inside the sphere but outside the FoF group
      are missed (a few per cent; the FoF b=0.2 surface lies outside R200c). If
      the density never drops below the threshold the radius is the outermost
-     member and the halo is flagged (so_truncated).
+     member and the halo is flagged (so_truncated). The radius is the first
+     DOWNWARD crossing: if the centre lies in a hole, so that the mean density
+     first rises outward, the low inner points are skipped. A halo whose mean
+     density never reaches the threshold gets R = NaN, M = 0 (also flagged) and
+     is left out of the binned medians.
   3. M_gas,500 = gas mass within R500c: all gas (as IllustrisTNG, Pillepich+18)
      and, separately, gas with T > --hot-tmin.
   4. M_BH = mass of the most massive single BH in the central subhalo
@@ -78,13 +82,17 @@ def so_radius(r, m_cum, rho_thr):
     Returns (R, M, truncated)."""
     with np.errstate(divide="ignore", invalid="ignore"):
         rho = m_cum / (4.0 / 3.0 * np.pi * r ** 3)
-    start = min(10, len(r) - 1)               # skip the noisy innermost particles
-    below = np.flatnonzero(rho[start:] < rho_thr)
-    if len(below) == 0:
-        return float(r[-1]), float(m_cum[-1]), True
-    k = start + int(below[0])
-    if k == 0:
-        return float(r[0]), float(m_cum[0]), False
+    start = max(1, min(10, len(r) - 1))       # skip the noisy innermost particles
+    # First DOWNWARD crossing: rho[k-1] >= rho_thr > rho[k]. If the centre lies
+    # in a hole (the mean density first rises outward), the low inner points
+    # are not a crossing; interpolating there extrapolated R without bound.
+    above = rho >= rho_thr
+    cross = np.flatnonzero(above[start - 1:-1] & ~above[start:])
+    if len(cross) == 0:
+        if np.all(above[start:]):             # dense out to the last member
+            return float(r[-1]), float(m_cum[-1]), True
+        return float("nan"), 0.0, True        # never above rho_thr: no SO radius
+    k = start + int(cross[0])
     lr0, lr1 = np.log(r[k - 1]), np.log(r[k])
     ld0, ld1 = np.log(rho[k - 1]), np.log(rho[k])
     t = (np.log(rho_thr) - ld0) / (ld1 - ld0) if ld1 != ld0 else 0.0
@@ -148,8 +156,9 @@ def measure_run(root, snapshot, args, rp):
         mg_all = float(p["gas_mass"][gin].sum() / h)
         mg_hot = float(p["gas_mass"][gin & (p["gas_temp"] > args.hot_tmin)].sum() / h)
         mstar_ap = float(p["star_mass"][dist(p["star_pos"]) < ap].sum() / h)
+        f_all, f_hot = (mg_all / m500, mg_hot / m500) if m500 > 0 else (np.nan, np.nan)
         out.append([int(hid), int(rows[hid]), float(m_fof[hid]), m200, r200 * 1e3, m500, r500 * 1e3,
-                    mg_all, mg_hot, mg_all / m500, mg_hot / m500, mstar_ap, float(bh_sub[cen] / h),
+                    mg_all, mg_hot, f_all, f_hot, mstar_ap, float(bh_sub[cen] / h),
                     int(t200 or t500), float(c[0]), float(c[1]), float(c[2]), octant])
     return {"h": h, "z": z}, out
 
@@ -257,9 +266,10 @@ def main():
                    "Solar_Mass", "dimensionless", meta["z"], meta["h"],
                    f"median f_gas,500 ({args.fgas_gas} gas within R500c) vs M500c, centrals" + sub_txt)
         ntr = int(t["so_truncated"].sum())
+        nno = int(np.sum(~(t["m200c"] > 0)))
         print(f"run {rid}: z={meta['z']:.3f} {len(rows)} halos (M_FoF > {args.min_fof_mass:.2g}),"
-              f" {ntr} SO-truncated; bh_mhalo {len(x)} bins, fgas {len(xf)} bins;"
-              f" M500/M200 median {np.median(t['m500c'] / t['m200c']):.2f}")
+              f" {ntr} SO-truncated ({nno} without M200c); bh_mhalo {len(x)} bins, fgas {len(xf)} bins;"
+              f" M500/M200 median {np.nanmedian(np.where(t['m200c'] > 0, t['m500c'] / np.where(t['m200c'] > 0, t['m200c'], 1.0), np.nan)):.2f}")
     if sub_txt:
         print(sub_txt[2:])
     print(f"wrote {args.out_dir}/{{halos,bh_mhalo,fgas}}/")
