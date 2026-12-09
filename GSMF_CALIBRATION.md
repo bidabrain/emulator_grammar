@@ -342,7 +342,8 @@ snapshot is not read.
   outputs are physical Msun and kpc.
 - **Outputs:** `OUT/halos/run_<id>.csv` (host_id, fof_row, m_fof, m200c,
   r200c_kpc, m500c, r500c_kpc, mgas500_all, mgas500_hot, fgas500_all,
-  fgas500_hot, mstar_ap, mbh, so_truncated) and the swiftemulator inputs
+  fgas500_hot, mstar_ap, mbh, so_truncated, x/y/z_cmpc_h = halo centre,
+  octant = index 0–7 of the box octant containing it) and the swiftemulator inputs
   `OUT/bh_mhalo/run_<id>.yml` (`bh_mass_halo_mass`, median M_BH vs M200c,
   `--bh-mhalo-bins` 11.5:13.75:0.25) and `OUT/fgas/run_<id>.yml`
   (`gas_fraction_halo_mass`, median f_gas,500 vs M500c, `--fgas-bins`
@@ -350,6 +351,37 @@ snapshot is not read.
   Each median has a bootstrap error in log10, stored as asymmetric linear
   [lower, upper] so that swiftemulator's log conversion returns exactly that
   error. Bins with fewer than `--min-count` (3) haloes are left out.
+
+### Sub-volumes for the box-size test (`--subvolume`, Stages 4 and 4b)
+
+To see how the constraints depend on the simulated volume at fixed resolution
+and design, each run can also be measured in one part of its box only.
+`--subvolume K` (with `--subvolume-split n`, default 2) divides the box into
+n×n×n equal cubes, cube K having `ix = K % n, iy = (K // n) % n, iz = K // n²`,
+and keeps only the galaxies (`measure_gsmf.py`: subhalo centre of mass) or
+haloes (`measure_halos.py`: the halo centre of step 1) whose centre lies in
+it. Their masses and radii are still measured from all their particles,
+across the cube faces. `measure_gsmf.py` normalises φ by the cube's volume
+(it sets `--volume-frac` to 1/n³; PGalF only). The selection is in
+`subvolume.py`.
+
+```bash
+# whole box, then octant 0 (for a 50 cMpc box: a 25 cMpc cube)
+python measure_gsmf.py --pgalf-repo /home/dbi224/opt/pgalf_swift \
+    --root-template "<PGALF_OUT>/run_{id}" --snapshot <SNAP> \
+    --design <DESIGN_DIR>/design_parameters.json \
+    --aperture-kpc 50 --out-dir gsmf_measured_<TAG>/full
+python measure_gsmf.py ...same... --subvolume 0 --out-dir gsmf_measured_<TAG>/sub8_0
+sbatch --export=ALL,DESIGN=<DESIGN_DIR>/design_parameters.json,OUT=halos_measured_<TAG>/sub8_0,ROOT_TEMPLATE="<PGALF_OUT>/run_{id}",EXTRA_ARGS="--subvolume 0" run_measure_halos.sbatch
+```
+
+Checked on the 25 cMpc pilot: without `--subvolume` the outputs are unchanged,
+the 8 octants add up exactly to the whole box (counts per bin, mean φ), and
+octant K of `measure_halos.py` returns exactly the rows with `octant == K` of the
+whole-box CSV. A cube is not an independent periodic box: it keeps the
+large-scale modes of the parent box, and the octants differ from each other
+(cosmic variance; in the 25 cMpc pilot the galaxy count per octant varies by
+up to a factor 4).
 
 ---
 
@@ -471,6 +503,7 @@ PYTHONPATH=. python calibrate_gsmf.py \
 | `measure_gsmf.py`            | Stage 4: pgalf catalogue → emulator GSMF YAML |
 | `measure_halos.py`           | Stage 4b (optional): M200c, M500c, f_gas,500, central M_BH per halo → emulator YAMLs for `bh_mhalo`, `fgas` |
 | `run_measure_halos.sbatch`   | Stage 4b batch job |
+| `subvolume.py`               | `--subvolume` selection of Stages 4 and 4b (box-size test) |
 | `calibrate_gsmf.py`          | Stage 5: one GP emulator per observable + penalty scan + MCMC, writes best-fit SWIFT parameter files |
 | `observations.py`, `obs_data/` | observational targets: Driver+2022, Marasco+2021, Lovisari+2015, Giodini+2009 |
 | `design_gsmf/`               | Stage 1 outputs (run_*.yml, design_parameters.json, corner plot) |

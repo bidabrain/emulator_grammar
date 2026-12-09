@@ -6,6 +6,7 @@
 #
 #   sbatch run_measure_halos.sbatch                                   # Subgrid design, all runs
 #   sbatch --export=ALL,DESIGN=design_gsmf/design_parameters.json,OUT=halos_measured run_measure_halos.sbatch
+#   sbatch --export=ALL,DESIGN=<design>/design_parameters.json,OUT=halos_measured_<tag>/sub8_0,ROOT_TEMPLATE="<pgalf_out>/run_{id}",EXTRA_ARGS="--subvolume 0" run_measure_halos.sbatch   # octant 0 only
 #
 # Output: $OUT/{halos,bh_mhalo,fgas}/run_<id>.{csv,yml}
 #SBATCH --job-name=measure_halos

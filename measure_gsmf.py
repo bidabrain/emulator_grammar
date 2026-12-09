@@ -43,6 +43,11 @@ own PGalF output directory; give the directory as a template with "{id}".
 
 Then train the emulator on {design_parameters.json, gsmf_measured/run_*.yml}.
 
+Box-size test: --subvolume K keeps only the galaxies whose centre (subhalo
+centre of mass, catalogue x, y, z) lies in cube K of a 2x2x2 (--subvolume-split)
+division of the box, and normalises phi by that cube's volume (see
+subvolume.py). The stellar masses themselves are unchanged. PGalF only.
+
 With --finder hbt the catalogues come from HBT-HERONS instead (run with
 HBT-HERONS-GRAMMAR/grammar/run_hbt.sh; --hbt-repo points at that repo and
 --root-template at the per-run HBT output dirs). Same output format.
@@ -56,6 +61,8 @@ from pathlib import Path
 
 import numpy as np
 import yaml
+
+import subvolume
 
 
 def h_of(hubble):
@@ -117,7 +124,7 @@ def _aperture_tag(a):
 
 
 def stellar_masses_code(root, snapshot, read_fof, read_gal, apertures_kpc,
-                        aperture_fn=None, centers_fn=None):
+                        aperture_fn=None, centers_fn=None, return_pos=False):
     """Per-subhalo M* [Msun/h] for each entry of apertures_kpc, plus the FoF
     header. An entry >0 is a 3D PROPER-kpc aperture (COLIBRE/obs convention)
     read from GALFIND.DATA; <=0 or None is the catalogue's total bound M*.
@@ -125,7 +132,9 @@ def stellar_masses_code(root, snapshot, read_fof, read_gal, apertures_kpc,
     read_pgalf_catalog.aperture_stellar_mass, which accepts a list of radii).
     Apertures are centred on each subhalo's centre of mass unless centers_fn
     (read_pgalf_catalog.galcenter_positions) is given, in which case the
-    GalCenter stellar centres from GALFIND.CENTER are used (COM where missing)."""
+    GalCenter stellar centres from GALFIND.CENTER are used (COM where missing).
+    With return_pos=True also returns the subhalo centres of mass (N x 3,
+    cMpc/h) as a third value."""
     step = f"{snapshot:05d}"
     fof_dir = Path(root) / "FoF_Data" / f"FoF.{step}"
     header, _ = read_fof(fof_dir / f"FoF_halo_cat.{step}")
@@ -164,6 +173,8 @@ def stellar_masses_code(root, snapshot, read_fof, read_gal, apertures_kpc,
                 f"GALCATALOG ({len(subs)}) in {fof_dir}")
         by_ap = {a: mstar_ap[:, j] for j, a in enumerate(ap_kpc)}
     masses = [by_ap[a] if _is_aperture(a) else subs["mstar"] for a in apertures_kpc]
+    if return_pos:
+        return masses, header, np.column_stack([subs["x"], subs["y"], subs["z"]])
     return masses, header
 
 
@@ -291,6 +302,13 @@ def main():
                    help="fraction of the box volume used to normalise phi; for a "
                         "zoom run the high-res region (e.g. 1/16 for a 1/4 x 1/4 x 1 "
                         "column, minus the contaminated edge). Default 1")
+    p.add_argument("--subvolume", type=int, default=None,
+                   help="box-size test: keep only galaxies whose centre (subhalo "
+                        "centre of mass) lies in cube K (0..split^3-1) of the box "
+                        "and normalise phi by that cube's volume (sets --volume-frac "
+                        "to 1/split^3). PGalF only; see subvolume.py")
+    p.add_argument("--subvolume-split", type=int, default=2,
+                   help="cubes per box side for --subvolume (default 2: 8 octants)")
     p.add_argument("--max-lowres-frac", type=float, default=None,
                    help="zoom runs: drop galaxies whose low-res DM mass fraction "
                         "exceeds this (e.g. 0 or 0.01); off by default")
@@ -301,6 +319,16 @@ def main():
     args = p.parse_args()
     if not 0 < args.volume_frac <= 1:
         p.error("--volume-frac must be in (0, 1]")
+    if args.subvolume is not None:
+        try:
+            subvolume.check(args.subvolume, args.subvolume_split)
+        except ValueError as e:
+            p.error(str(e))
+        if args.volume_frac != 1.0:
+            p.error("--subvolume sets the volume itself; do not combine it with --volume-frac")
+        if args.finder != "pgalf":
+            p.error("--subvolume is implemented for --finder pgalf only")
+        args.volume_frac = 1.0 / args.subvolume_split ** 3
 
     if args.center is None:
         args.center = "com" if args.finder == "pgalf" else "mostbound"
@@ -370,7 +398,7 @@ def measure_runs(args, read_fof_catalog=None, read_galaxy_catalog=None,
     for d in out_dirs:
         d.mkdir(parents=True, exist_ok=True)
 
-    done, missing, unchecked = {a: [] for a in apertures}, [], []
+    done, missing, unchecked, sub_note = {a: [] for a in apertures}, [], [], []
     for rid in run_ids:
         root = args.root_template.format(id=rid)
         if args.finder == "hbt":
@@ -406,9 +434,15 @@ def measure_runs(args, read_fof_catalog=None, read_galaxy_catalog=None,
             if status == "unchecked":
                 unchecked.append((rid, msg))
 
-        masses, header = stellar_masses_code(
+        masses, header, pos = stellar_masses_code(
             root, args.snapshot, read_fof_catalog, read_galaxy_catalog,
-            apertures, aperture_fn=aperture_stellar_mass, centers_fn=centers_fn)
+            apertures, aperture_fn=aperture_stellar_mass, centers_fn=centers_fn,
+            return_pos=True)
+        if args.subvolume is not None:
+            keep = subvolume.in_subvolume(pos, header["box_size"], args.subvolume,
+                                          args.subvolume_split)
+            masses = [np.where(keep, m, 0.0) for m in masses]
+            sub_note.append((rid, int(keep.sum()), len(keep)))
         if lowres_fn is not None:
             keep = lowres_fn(Path(root) / "FoF_Data" / f"FoF.{step}" /
                              f"GALFIND.DATA.{step}") <= args.max_lowres_frac
@@ -422,6 +456,11 @@ def measure_runs(args, read_fof_catalog=None, read_galaxy_catalog=None,
               f"(finder={args.finder}, scaling='{args.scaling_name}', M*={ap})")
         for rid, z, ntot, nbin in done[a]:
             print(f"  run {rid:>3}: z={z:.3f}  {ntot:>7d} galaxies  {nbin} bins")
+    if args.subvolume is not None:
+        print(f"\n{subvolume.describe(args.subvolume, args.subvolume_split)}: phi "
+              f"normalised by {args.volume_frac:g} of the box volume")
+        for rid, nin, ntot in sub_note:
+            print(f"  run {rid:>3}: {nin} of {ntot} subhalos have their centre in it")
     if unchecked:
         print(f"\nlittle-h check SKIPPED for {len(unchecked)} runs "
               "(cannot confirm the catalogue is in h units):")

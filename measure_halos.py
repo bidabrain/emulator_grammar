@@ -30,6 +30,12 @@ For every run in the design, at the z=0 snapshot:
      gives back exactly that log error. Bins with fewer than --min-count halos
      (or halos with M_BH > 0 for bh_mhalo) are left out.
 
+Box-size test: --subvolume K keeps only the haloes whose centre (as in step 1)
+lies in cube K of a 2x2x2 (--subvolume-split) division of the box (see
+subvolume.py). Each kept halo is still measured from all its FoF members,
+across the cube faces. The halo CSV gets the centre (x, y, z in cMpc/h) and
+the index of the octant that contains it (always, also without --subvolume).
+
 Units: PGalF positions are cMpc/h and masses Msun/h; the FoF header field
 "hubble" is H0 (69.33), so h = hubble / 100. All outputs are physical Msun,
 kpc.
@@ -53,10 +59,12 @@ from pathlib import Path
 import numpy as np
 import yaml
 
+import subvolume
+
 RHO_CRIT0_H2 = 2.77536627e11          # critical density today / h^2 [Msun Mpc^-3]
 COLUMNS = ["host_id", "fof_row", "m_fof", "m200c", "r200c_kpc", "m500c", "r500c_kpc",
            "mgas500_all", "mgas500_hot", "fgas500_all", "fgas500_hot", "mstar_ap", "mbh",
-           "so_truncated"]
+           "so_truncated", "x_cmpc_h", "y_cmpc_h", "z_cmpc_h", "octant"]
 
 
 def parse_bins(spec):
@@ -117,6 +125,11 @@ def measure_run(root, snapshot, args, rp):
         c = centres[cen]
         if not np.all(np.isfinite(c)):
             c = np.array([subs["x"][cen], subs["y"][cen], subs["z"][cen]])
+        c = np.mod(np.asarray(c, dtype=np.float64), box)
+        if args.subvolume is not None and not subvolume.in_subvolume(
+                c, box, args.subvolume, args.subvolume_split)[0]:
+            continue
+        octant = next(k for k in range(8) if subvolume.in_subvolume(c, box, k, 2)[0])
         p = mem.particles(int(rows[hid]))
 
         def dist(pos):
@@ -137,7 +150,7 @@ def measure_run(root, snapshot, args, rp):
         mstar_ap = float(p["star_mass"][dist(p["star_pos"]) < ap].sum() / h)
         out.append([int(hid), int(rows[hid]), float(m_fof[hid]), m200, r200 * 1e3, m500, r500 * 1e3,
                     mg_all, mg_hot, mg_all / m500, mg_hot / m500, mstar_ap, float(bh_sub[cen] / h),
-                    int(t200 or t500)])
+                    int(t200 or t500), float(c[0]), float(c[1]), float(c[2]), octant])
     return {"h": h, "z": z}, out
 
 
@@ -191,10 +204,22 @@ def main():
                    help="log10 M500c edges lo:hi:step (0.5 dex: a 25 cMpc box has only a few haloes above 1e12.5)")
     p.add_argument("--fgas-gas", choices=("all", "hot"), default="all",
                    help="gas counted in f_gas,500 for the emulator file (all = as IllustrisTNG)")
+    p.add_argument("--subvolume", type=int, default=None,
+                   help="box-size test: keep only haloes whose centre lies in cube K "
+                        "(0..split^3-1) of the box; see subvolume.py")
+    p.add_argument("--subvolume-split", type=int, default=2,
+                   help="cubes per box side for --subvolume (default 2: 8 octants)")
     p.add_argument("--min-count", type=int, default=3)
     p.add_argument("--n-boot", type=int, default=1000)
     p.add_argument("--seed", type=int, default=1)
     args = p.parse_args()
+    if args.subvolume is not None:
+        try:
+            subvolume.check(args.subvolume, args.subvolume_split)
+        except ValueError as e:
+            p.error(str(e))
+    sub_txt = ("" if args.subvolume is None else
+               "; " + subvolume.describe(args.subvolume, args.subvolume_split))
 
     sys.path.insert(0, str(args.pgalf_repo))
     import read_pgalf_catalog as rp
@@ -223,18 +248,20 @@ def main():
                                    args.min_count, args.n_boot, rng)
         write_yaml(args.out_dir / "bh_mhalo" / f"run_{rid}.yml", "bh_mass_halo_mass", x, y, e, n,
                    "Solar_Mass", "Solar_Mass", meta["z"], meta["h"],
-                   "median M_BH (most massive BH of the central subhalo) vs M200c, centrals")
+                   "median M_BH (most massive BH of the central subhalo) vs M200c, centrals" + sub_txt)
         fcol = "fgas500_" + args.fgas_gas
         ok = (t[fcol] > 0) & (t["m500c"] > 0)
         xf, yf, ef, nf = binned_median(np.log10(t["m500c"][ok]), np.log10(t[fcol][ok]), fg_edges,
                                        args.min_count, args.n_boot, rng)
         write_yaml(args.out_dir / "fgas" / f"run_{rid}.yml", "gas_fraction_halo_mass", xf, yf, ef, nf,
                    "Solar_Mass", "dimensionless", meta["z"], meta["h"],
-                   f"median f_gas,500 ({args.fgas_gas} gas within R500c) vs M500c, centrals")
+                   f"median f_gas,500 ({args.fgas_gas} gas within R500c) vs M500c, centrals" + sub_txt)
         ntr = int(t["so_truncated"].sum())
         print(f"run {rid}: z={meta['z']:.3f} {len(rows)} halos (M_FoF > {args.min_fof_mass:.2g}),"
               f" {ntr} SO-truncated; bh_mhalo {len(x)} bins, fgas {len(xf)} bins;"
               f" M500/M200 median {np.median(t['m500c'] / t['m200c']):.2f}")
+    if sub_txt:
+        print(sub_txt[2:])
     print(f"wrote {args.out_dir}/{{halos,bh_mhalo,fgas}}/")
 
 
