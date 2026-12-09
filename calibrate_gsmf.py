@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Stage 5 of the calibration: train Gaussian-process emulators on the measured
-z=0 relations of the design runs and calibrate the 6 feedback parameters
+z=0 relations of the design runs and calibrate the feedback parameters
 against observations. The GSMF is the default target; the halo-based targets
 are optional and can be combined with it in any way (--observables):
 
@@ -106,7 +106,7 @@ from swiftemulator.emulators.gaussian_process import GaussianProcessEmulator  # 
 from swiftemulator.io.swift import load_pipeline_outputs, write_parameter_files  # noqa: E402
 from swiftemulator import mean_models  # noqa: E402
 
-from gsmf_parameters import SPEC, TRANSFORMS  # noqa: E402
+from gsmf_parameters import SPEC, TRANSFORMS, make_spec  # noqa: E402
 import observations  # noqa: E402
 from observations import DRIVER2022_RENORM_DEX, driver2022_logphi  # noqa: E402,F401
 
@@ -114,6 +114,21 @@ SCALING = "stellar_mass_function"
 NAMES = SPEC.parameter_names
 LIMITS = np.array(SPEC.parameter_limits, dtype=float)
 LABELS = SPEC.parameter_printable_names
+PARAMETER_SET = "pilot (gsmf_parameters.SPEC)"
+
+
+def use_design_spec(spec_file):
+    """Switch the parameter set (names, prior box, log-sampled parameters) to
+    the one design_gsmf.py saved in design_spec.json. Designs made before that
+    file existed (the 6-parameter pilots) keep the pilot set."""
+    global SPEC, TRANSFORMS, NAMES, LIMITS, LABELS, PARAMETER_SET
+    d = json.loads(Path(spec_file).read_text())
+    SPEC = make_spec(dict(zip(d["parameter_names"], d["parameter_limits"])))
+    TRANSFORMS = {n: (lambda x: 10.0 ** x) for n in d.get("log_sampled", [])}
+    NAMES = SPEC.parameter_names
+    LIMITS = np.array(SPEC.parameter_limits, dtype=float)
+    LABELS = SPEC.parameter_printable_names
+    PARAMETER_SET = f"{d.get('spec', '?')} ({spec_file})"
 
 # name -> scaling relation in the Stage 4 YAML, axis labels
 OBSERVABLES = {
@@ -150,7 +165,7 @@ def train(params, values, mean_model):
 
 def predict(emu, logm, thetas, return_var=True, chunk=20000):
     """Emulate log10 y at the abscissae `logm` for many parameter vectors.
-    thetas: (n, 6) in NAMES order. Returns (n, len(logm)) mean [, variance]."""
+    thetas: (n, len(NAMES)) in NAMES order. Returns (n, len(logm)) mean [, variance]."""
     thetas = np.atleast_2d(thetas)
     n, m = len(thetas), len(logm)
     t = np.empty((n * m, 1 + len(NAMES)), dtype=np.float64)
@@ -309,9 +324,23 @@ def main():
     p.add_argument("--steps", type=int, default=3000)
     p.add_argument("--burn", type=int, default=1000)
     p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--base-yml", type=Path, default=Path("templet.yml"),
-                   help="SWIFT template for the best-fit parameter files")
+    p.add_argument("--base-yml", type=Path, default=None,
+                   help="SWIFT template for the best-fit parameter files (default: "
+                        "base_parameter_file of design_spec.json, else templet.yml)")
+    p.add_argument("--design-spec", type=Path, default=None,
+                   help="parameter set (names, limits, log-sampled); default "
+                        "design_spec.json next to --design if it exists, else the "
+                        "pilot set of gsmf_parameters.py")
     args = p.parse_args()
+    spec_file = args.design_spec or args.design.parent / "design_spec.json"
+    if args.design_spec is not None or spec_file.exists():
+        use_design_spec(spec_file)
+        if args.base_yml is None:
+            base = json.loads(spec_file.read_text()).get("base_parameter_file")
+            args.base_yml = Path(base) if base else None
+    if args.base_yml is None:
+        args.base_yml = Path("templet.yml")
+    print(f"parameter set: {PARAMETER_SET}, {len(NAMES)} parameters")
     rng = np.random.default_rng(args.seed)
     out = args.out_dir
     out.mkdir(parents=True, exist_ok=True)
@@ -334,7 +363,8 @@ def main():
     design = json.loads(args.design.read_text())
     for rid, par in design.items():
         if set(par) != set(NAMES):
-            raise SystemExit(f"run {rid}: parameter names differ from gsmf_parameters.SPEC")
+            raise SystemExit(f"run {rid}: parameter names differ from the parameter set "
+                             f"{PARAMETER_SET}")
     obs = {}
     for name in selected:
         mdir, (lo, hi) = cfg[name]
@@ -496,6 +526,7 @@ def main():
     if "fgas" in per_obs:
         per_obs["fgas"].update({"obs_syst_dex": args.obs_syst_fgas, "hse_bias": args.fgas_hse_bias})
     summary = {
+        "parameter_set": PARAMETER_SET, "parameter_names": NAMES,
         "observables_used": selected, "runs_used": ids,
         "runs_missing": sorted(set().union(*(o["missing"] for o in obs.values())), key=int),
         "hubble": args.hubble, "penalty_offset_dex": args.penalty_offset,

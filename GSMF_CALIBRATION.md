@@ -108,9 +108,10 @@ one:
   `design_gsmf.py` also checks this.
 - To add a set, add an entry to `RANGES` (and a label in `_LABELS` for a new
   parameter); do not edit an existing set once runs were made from it.
-- **Not done yet:** `calibrate_gsmf.py` uses `SPEC` (the pilot set). Before a
-  `bprime` design can be calibrated it must read the parameter names and
-  prior box from the design's `design_spec.json`.
+- `calibrate_gsmf.py` takes the parameter names, prior box and log-sampled
+  parameters from the `design_spec.json` next to `--design` (or
+  `--design-spec`). The pilot designs have no such file and use `SPEC`, the
+  pilot set (results unchanged, checked on the Subgrid pilot).
 
 ---
 
@@ -397,6 +398,9 @@ PYTHONPATH=. python calibrate_gsmf.py \
   --out-dir      calibration/ap_50kpc
 ```
 
+- **Parameters:** from `design_spec.json` next to `--design` (`--design-spec`
+  to give another file); without it the 6-parameter pilot set. The
+  `base_parameter_file` stored there is also the default `--base-yml`.
 - **Data:** only runs with a `run_<id>.yml` in `--measured-dir` are used; the
   others are listed as missing. Bins with a single galaxy (infinite log error)
   are dropped, then only bins inside `--fit-range` are kept (default log10 M* =
@@ -469,8 +473,8 @@ PYTHONPATH=. python calibrate_gsmf.py \
 - **Outputs:** `summary.json` (runs used, LOO rms, best penalty point, MCMC
   16/50/84%, both in sampling space and as SWIFT values), `penalty_scan_top.csv`,
   `loo_crosscheck.csv`, `mcmc_chain.npz`, `bestfit_penalty.yml` /
-  `bestfit_mcmc_median.yml` / `bestfit_mcmc_map.yml` (`--base-yml` with the 6
-  parameters set, ready to run with SWIFT), and the figures
+  `bestfit_mcmc_median.yml` / `bestfit_mcmc_map.yml` (`--base-yml` with the
+  calibrated parameters set, ready to run with SWIFT), and the figures
   `gsmf_training.png`, `loo_crosscheck.png`, `calibration.png` (emulator at
   the best penalty point, MCMC median and MCMC MAP), `mcmc_corner.png`.
 - **Best fit = MAP, not the MCMC median.** The median combines the six 1-D
