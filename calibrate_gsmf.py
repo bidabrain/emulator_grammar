@@ -378,13 +378,14 @@ def main():
         obs[name] = {"dir": mdir, "range": (lo, hi), "raw": raw, "clipped": clipped,
                      "missing": missing}
     ids = sorted(set.intersection(*(set(o["clipped"]) for o in obs.values())), key=int)
+    print(f"runs used (all selected observables): {ids}")
+    if len(ids) < 3:
+        raise SystemExit(f"only {len(ids)} runs have >= 2 bins in the fit range of every "
+                         f"selected observable ({', '.join(selected)}); need at least 3")
     for name, o in obs.items():
         o["clipped"] = {r: o["clipped"][r] for r in ids}
     theta_runs = np.array([[design[r][n] for n in NAMES] for r in ids])
     params = ModelParameters(model_parameters={r: design[r] for r in ids})
-    print(f"runs used (all selected observables): {ids}")
-    if len(ids) < 3:
-        raise SystemExit("need at least 3 runs with every selected observable")
     if len(ids) < 2 * len(NAMES):
         print(f"WARNING: {len(ids)} runs for {len(NAMES)} parameters; the emulator is "
               "not trustworthy (aim for >= 8 runs per parameter). Use this only to "
