@@ -10,7 +10,9 @@
 # Needs pgalf_swift >= 6921243 (Find_Near fix). The snapshot used is the last
 # flamingo_XXXX.hdf5 in the run directory; check it is z=0 before Stage 4.
 # STAGES (default all) is passed to run_pgalf.sh -S, e.g. STAGES=gfind,galcenter
-# to redo the subhalo finding on existing NewDD/FoF output. gfind time is set by
+# to redo the subhalo finding on existing NewDD/FoF output. Inside
+# sbatch --export=... sbatch splits at commas, so write STAGES=gfind:galcenter
+# there (':' is turned into ',') or set it in the environment instead. gfind time is set by
 # the most complex halo: 50 cMpc runs need far more than 2 h (use --time=24:00:00).
 #SBATCH --job-name=pgalf_gsmf
 #SBATCH --partition=normal
@@ -29,6 +31,7 @@ PGALF_OUT=${PGALF_OUT:-/gpfs/dbi224/swift_eagle_flamingo/pgalf/gsmf_runs}
 PGALF=${PGALF:-/home/dbi224/opt/pgalf_swift}
 PREFIX=${PREFIX:-flamingo}
 STAGES=${STAGES:-all}
+STAGES=${STAGES//:/,}
 
 module purge
 module load gnu14/14.2.0 openmpi5/5.0.7 hwloc/2.12.0 libfabric/1.18.0 gsl/2.8 hdf5/1.14.6
