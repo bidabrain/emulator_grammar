@@ -470,7 +470,8 @@ PYTHONPATH=. python calibrate_gsmf.py \
     extrapolation for most of our haloes; IllustrisTNG used these data only as
     a "rough guideline".
   - `sfrd` (Stage 4c, `measure_sfrd.py`, `--measured-dir-sfrd`): Madau &
-    Dickinson (2014) eq. 15, Salpeter → Chabrier (/1.7, as `plot_sfh.py`),
+    Dickinson (2014) eq. 15, Salpeter → Chabrier (×0.63, the factor MD14
+    use for SFRs, their p. 14; the swift-pipeline plots use /1.7),
     × h/0.7 (a luminosity density ∝ h), evaluated at the simulation's
     log10(1+z) bins; σ_obs = `--obs-sigma-sfrd` (0.2 dex). Fit range
     `--fit-range-sfrd` in **redshift**, default 0–4: the data are UV + IR to

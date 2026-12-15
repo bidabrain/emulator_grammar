@@ -15,7 +15,7 @@ x, y : log10 values on the grid the emulator is compared on (bins without
               M500 < 2e14), fitted with log f_gas = a + b (log M500 - 13.5)
               and extrapolated to the grid, log f_gas,500 vs log M500c
     sfrd      Madau & Dickinson (2014) eq. 15 cosmic SFR density (Chabrier,
-              /1.7), log SFRD [Msun yr^-1 cMpc^-3] vs log(1+z)
+              x0.63), log SFRD [Msun yr^-1 cMpc^-3] vs log(1+z)
 
 The tables are in obs_data/ (sources, units and cosmology in their headers).
 """
@@ -157,12 +157,13 @@ def fgas_target(centres, hubble, syst_dex=0.15, hse_bias=1.0, pivot=13.5):
 
 # ---------------------------------------------------------------- cosmic SFRD
 MD14_H = 0.70
-SALPETER_TO_CHABRIER = 1.0 / 1.7   # as plot_sfh.py (and the swift-pipeline SFH plot)
+SALPETER_TO_CHABRIER = 0.63   # MD14 p. 14: Chabrier SFRs -> Salpeter by dividing by 0.63
 
 
 def madau_dickinson2014_sfrd(z, hubble=MD14_H):
     """Cosmic SFR density [Msun yr^-1 cMpc^-3] of Madau & Dickinson (2014),
-    ARA&A 52, 415, eq. 15, converted from Salpeter to Chabrier (/1.7) and from
+    ARA&A 52, 415, eq. 15, converted from Salpeter to Chabrier (x0.63, the factor MD14 used
+    for their own conversions, Sect. 2) and from
     h = 0.7 to `hubble`: a luminosity density scales as h, so SFRD x hubble/0.7."""
     z = np.asarray(z, dtype=float)
     psi = 0.015 * (1.0 + z) ** 2.7 / (1.0 + ((1.0 + z) / 2.9) ** 5.6)

@@ -65,7 +65,7 @@ Observations (observations.py; tables in obs_data/)
               EXTRAPOLATION (our box has few such haloes). sigma_obs = fit
               error (+) --obs-syst-fgas (0.15 dex).
     sfrd      Madau & Dickinson 2014 eq. 15 (UV + IR compilation to z ~ 8),
-              Salpeter -> Chabrier /1.7, evaluated at the simulation's
+              Salpeter -> Chabrier x0.63 (MD14's factor), evaluated at the simulation's
               log10(1+z) bins inside --fit-range-sfrd (default z = 0-4: above
               z ~ 3 the data are UV only with uncertain dust corrections, above
               z ~ 6 they depend on the faint-end integration limit, and a small

@@ -358,8 +358,8 @@ masses, `--fgas-hse-bias`, default 1 = none, as TNG), error = fit ⊕
 `--obs-syst-fgas` (0.15 dex). The f_gas data start at M500 ≈ 2×10^13, so in a
 25 cMpc box the comparison is mostly an extrapolation. With only the spin-jet
 seed mass among the AGN parameters, these targets constrain the AGN weakly.
-`sfrd` = Madau & Dickinson (2014) eq. 15 (Salpeter → Chabrier /1.7, as
-`plot_sfh.py`; ×h/0.7) at the simulation's log10(1+z) bins, error
+`sfrd` = Madau & Dickinson (2014) eq. 15 (Salpeter → Chabrier ×0.63, the
+factor MD14 use themselves; ×h/0.7) at the simulation's log10(1+z) bins, error
 `--obs-sigma-sfrd` (0.2 dex) at every redshift.
 
 Fit ranges, one per target, on that target's x axis; only bins inside are used
