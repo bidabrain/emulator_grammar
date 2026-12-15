@@ -14,6 +14,8 @@ x, y : log10 values on the grid the emulator is compared on (bins without
               Table 2 (20 X-ray groups) and Giodini+2009 Table 2 (binned,
               M500 < 2e14), fitted with log f_gas = a + b (log M500 - 13.5)
               and extrapolated to the grid, log f_gas,500 vs log M500c
+    sfrd      Madau & Dickinson (2014) eq. 15 cosmic SFR density (Chabrier,
+              /1.7), log SFRD [Msun yr^-1 cMpc^-3] vs log(1+z)
 
 The tables are in obs_data/ (sources, units and cosmology in their headers).
 """
@@ -151,3 +153,27 @@ def fgas_target(centres, hubble, syst_dex=0.15, hse_bias=1.0, pivot=13.5):
     y = a + b * (x - pivot)
     s_fit = np.sqrt(np.einsum("ij,jk,ik->i", X, cov, X))
     return x, y, np.hypot(s_fit, syst_dex)
+
+
+# ---------------------------------------------------------------- cosmic SFRD
+MD14_H = 0.70
+SALPETER_TO_CHABRIER = 1.0 / 1.7   # as plot_sfh.py (and the swift-pipeline SFH plot)
+
+
+def madau_dickinson2014_sfrd(z, hubble=MD14_H):
+    """Cosmic SFR density [Msun yr^-1 cMpc^-3] of Madau & Dickinson (2014),
+    ARA&A 52, 415, eq. 15, converted from Salpeter to Chabrier (/1.7) and from
+    h = 0.7 to `hubble`: a luminosity density scales as h, so SFRD x hubble/0.7."""
+    z = np.asarray(z, dtype=float)
+    psi = 0.015 * (1.0 + z) ** 2.7 / (1.0 + ((1.0 + z) / 2.9) ** 5.6)
+    return psi * SALPETER_TO_CHABRIER * (hubble / MD14_H)
+
+
+def sfrd_target(log1pz, hubble, sigma=0.2):
+    """log10 SFRD of Madau & Dickinson (2014) at log10(1+z) = log1pz.
+    sigma [dex] is one number for all redshifts: the fit compiles UV and IR data
+    to z ~ 8; the dust correction (z > 3) and the faint-end integration limit
+    (z > 6) make it less certain at high z, so keep the fit range at low z."""
+    x = np.atleast_1d(np.asarray(log1pz, dtype=float))
+    y = np.log10(madau_dickinson2014_sfrd(10.0 ** x - 1.0, hubble))
+    return x, y, np.full(len(x), float(sigma))

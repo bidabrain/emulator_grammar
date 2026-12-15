@@ -9,6 +9,8 @@ are optional and can be combined with it in any way (--observables):
     bh_mhalo  median M_BH vs M200c vs Marasco+2021      (Stage 4b: measure_halos.py)
     fgas      median f_gas,500 vs M500c vs Lovisari+2015
               and Giodini+2009 (the IllustrisTNG data)  (Stage 4b: measure_halos.py)
+    sfrd      cosmic SFR density vs redshift vs
+              Madau & Dickinson 2014                    (Stage 4c: measure_sfrd.py)
 
 Inputs
     --design             design_parameters.json from Stage 1 (sampling space:
@@ -16,11 +18,13 @@ Inputs
     --measured-dir       gsmf: Stage 4 output for ONE aperture (run_<id>.yml)
     --measured-dir-bh-mhalo, --measured-dir-fgas
                          Stage 4b output (OUT_DIR/bh_mhalo, OUT_DIR/fgas)
+    --measured-dir-sfrd  Stage 4c output (measure_sfrd.py OUT_DIR)
 
 Steps (each selected observable separately, then combined)
     1. Load every run that has all selected files; bins with infinite log
        error are dropped, then only bins inside that observable's fit range
-       are kept (--fit-range, --fit-range-bh-mhalo, --fit-range-fgas).
+       are kept (--fit-range, --fit-range-bh-mhalo, --fit-range-fgas,
+       --fit-range-sfrd; the last one is in redshift).
     2. Train one swiftemulator GaussianProcessEmulator per observable on
        log10 y(log10 x, theta) with a mean model (--mean-model, default auto:
        linear with >= 12 runs, else constant) and run a leave-one-out
@@ -60,6 +64,13 @@ Observations (observations.py; tables in obs_data/)
               evaluated at the simulation's M500c bins: below ~2e13 this is an
               EXTRAPOLATION (our box has few such haloes). sigma_obs = fit
               error (+) --obs-syst-fgas (0.15 dex).
+    sfrd      Madau & Dickinson 2014 eq. 15 (UV + IR compilation to z ~ 8),
+              Salpeter -> Chabrier /1.7, evaluated at the simulation's
+              log10(1+z) bins inside --fit-range-sfrd (default z = 0-4: above
+              z ~ 3 the data are UV only with uncertain dust corrections, above
+              z ~ 6 they depend on the faint-end integration limit, and a small
+              low-resolution box misses the star formation of unresolved
+              haloes). sigma_obs = --obs-sigma-sfrd (0.2 dex) everywhere.
     All converted to the simulation h (--hubble).
 
 Outputs (--out-dir)
@@ -85,6 +96,11 @@ Outputs (--out-dir)
         --measured-dir gsmf_measured/ap_50kpc \\
         --measured-dir-bh-mhalo halos_measured/bh_mhalo \\
         --measured-dir-fgas halos_measured/fgas --out-dir calibration/all3
+    # GSMF + cosmic SFR density (z = 0-4)
+    PYTHONPATH=. python calibrate_gsmf.py --observables gsmf,sfrd \\
+        --design design_gsmf/design_parameters.json \\
+        --measured-dir gsmf_measured/ap_50kpc \\
+        --measured-dir-sfrd sfrd_measured --out-dir calibration/gsmf_sfrd
 """
 
 import argparse
@@ -141,6 +157,9 @@ OBSERVABLES = {
     "fgas": {"scaling": "gas_fraction_halo_mass", "obs": "Lovisari+2015, Giodini+2009 (fit)",
              "xlabel": r"$\log_{10} M_{\rm 500c}\,[M_\odot]$",
              "ylabel": r"$\log_{10} f_{\rm gas,500}$"},
+    "sfrd": {"scaling": "cosmic_star_formation_history", "obs": "Madau & Dickinson 2014",
+             "xlabel": r"$\log_{10}(1+z)$",
+             "ylabel": r"$\log_{10}\,{\rm SFRD}\,[M_\odot\,{\rm yr^{-1}\,cMpc^{-3}}]$"},
 }
 
 
@@ -302,6 +321,15 @@ def main():
     p.add_argument("--fgas-hse-bias", type=float, default=1.0,
                    help="fgas: hydrostatic bias b, observed M500 -> M500/b (1 = none, as "
                         "IllustrisTNG; FLAMINGO used 0.74)")
+    # sfrd
+    p.add_argument("--measured-dir-sfrd", type=Path, default=None,
+                   help="sfrd: Stage 4c output (measure_sfrd.py OUT_DIR)")
+    p.add_argument("--fit-range-sfrd", type=float, nargs=2, default=[0.0, 4.0],
+                   metavar=("ZLO", "ZHI"),
+                   help="sfrd: REDSHIFT range used for training and calibration (default 0-4; "
+                        "the observations are less certain at higher z)")
+    p.add_argument("--obs-sigma-sfrd", type=float, default=0.2,
+                   help="sfrd: observational + systematic uncertainty in log10 SFRD [dex]")
     # common
     p.add_argument("--hubble", type=float, default=0.6933,
                    help="simulation h, for converting the observations")
@@ -353,6 +381,8 @@ def main():
         "gsmf": (args.measured_dir, args.fit_range),
         "bh_mhalo": (args.measured_dir_bh_mhalo, args.fit_range_bh_mhalo),
         "fgas": (args.measured_dir_fgas, args.fit_range_fgas),
+        # the emulator works in log10(1+z); the option is in redshift
+        "sfrd": (args.measured_dir_sfrd, tuple(float(np.log10(1.0 + z)) for z in args.fit_range_sfrd)),
     }
     for name in selected:
         if cfg[name][0] is None:
@@ -407,6 +437,8 @@ def main():
         if name == "bh_mhalo":
             x, y, s = observations.bh_mhalo_target(centres, width, args.hubble,
                                                    args.obs_syst_bh_mhalo, args.min_count_bh_mhalo)
+        elif name == "sfrd":
+            x, y, s = observations.sfrd_target(centres, args.hubble, args.obs_sigma_sfrd)
         else:
             x, y, s = observations.fgas_target(centres, args.hubble, args.obs_syst_fgas,
                                                args.fgas_hse_bias)
@@ -526,6 +558,9 @@ def main():
                                     "min_count": args.min_count_bh_mhalo})
     if "fgas" in per_obs:
         per_obs["fgas"].update({"obs_syst_dex": args.obs_syst_fgas, "hse_bias": args.fgas_hse_bias})
+    if "sfrd" in per_obs:
+        per_obs["sfrd"].update({"fit_range_redshift": list(args.fit_range_sfrd),
+                                "obs_sigma_dex": args.obs_sigma_sfrd})
     summary = {
         "parameter_set": PARAMETER_SET, "parameter_names": NAMES,
         "observables_used": selected, "runs_used": ids,
@@ -579,6 +614,9 @@ def main():
         if name == "gsmf":
             xf = np.linspace(7.5, 12.0, 200)
             return xf, driver2022_logphi(xf, args.hubble, args.driver_renorm)
+        if name == "sfrd":
+            xf = np.linspace(0.0, 1.0, 200)
+            return xf, observations.sfrd_target(xf, args.hubble)[1]
         if name == "fgas":
             xf = np.linspace(o["range"][0] - 0.25, 14.3, 100)
             return xf, observations.fgas_target(xf, args.hubble, args.obs_syst_fgas,
@@ -589,10 +627,13 @@ def main():
         meta = OBSERVABLES[name]
         lo, hi = o["range"]
         fig, ax = plt.subplots(figsize=(6.5, 5))
-        for r in ids:
+        few = len(ids) <= 12                   # label runs only when the legend stays readable
+        for k, r in enumerate(ids):
             d = o["raw"][r]
+            lab = f"run {r}" if few else (f"{len(ids)} runs" if k == 0 else None)
             ax.errorbar(d["independent"], d["dependent"], yerr=d["dependent_error"],
-                        fmt="o-", ms=3, lw=1, capsize=2, label=f"run {r}")
+                        fmt="o-", ms=3 if few else 2, lw=1 if few else 0.7, capsize=2 if few else 0,
+                        color=None if few else "0.55", alpha=1 if few else 0.6, label=lab)
         xf, yf = obs_curve(name, o)
         if xf is not None:
             ax.plot(xf, yf, "k-", lw=2, label=meta["obs"])
@@ -645,7 +686,8 @@ def main():
         ax.plot(o["x"], o["map"][0][0], color="C3", lw=2, ls=":",
                 label=f"emulator, MCMC MAP (rms {per_obs[name]['rms_vs_obs_dex_at_map']:.3f})")
         ax.set(xlabel=meta["xlabel"], ylabel=meta["ylabel"],
-               title=f"Calibration: {name} ({len(ids)} runs)", xlim=(lo - 0.5, hi + 0.5))
+               title=f"Calibration: {name} ({len(ids)} runs)",
+               xlim=(lo - 0.05, hi + 0.15) if name == "sfrd" else (lo - 0.5, hi + 0.5))
         if name == "gsmf":
             ax.set(ylim=(o["y"].min() - 1.0, o["y"].max() + 0.7))
         ax.legend(fontsize=8)

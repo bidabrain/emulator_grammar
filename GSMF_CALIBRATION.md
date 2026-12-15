@@ -42,7 +42,10 @@ sbatch --export=ALL,DESIGN=design_gsmf/design_parameters.json,OUT=halos_measured
 OMP_NUM_THREADS=4 PYTHONPATH=. python calibrate_gsmf.py \
     --design design_gsmf/design_parameters.json \
     --measured-dir gsmf_measured/ap_50kpc --out-dir calibration/ap_50kpc
-# Stage 5 with optional targets: --observables is any subset of gsmf,bh_mhalo,fgas
+# Stage 4c (optional) cosmic SFRD for sfrd, from each run's SFR.txt (seconds)
+python measure_sfrd.py --run-template "/scratch/gsmf_runs/run_{id}" \
+    --design design_gsmf/design_parameters.json --out-dir sfrd_measured
+# Stage 5 with optional targets: --observables is any subset of gsmf,bh_mhalo,fgas,sfrd
 OMP_NUM_THREADS=4 PYTHONPATH=. python calibrate_gsmf.py --observables gsmf,fgas \
     --design design_gsmf/design_parameters.json \
     --measured-dir gsmf_measured/ap_50kpc \
@@ -466,6 +469,14 @@ PYTHONPATH=. python calibrate_gsmf.py \
     `--fit-range-fgas` 12.0–13.5. The data start at ~2×10^13, so this is an
     extrapolation for most of our haloes; IllustrisTNG used these data only as
     a "rough guideline".
+  - `sfrd` (Stage 4c, `measure_sfrd.py`, `--measured-dir-sfrd`): Madau &
+    Dickinson (2014) eq. 15, Salpeter → Chabrier (/1.7, as `plot_sfh.py`),
+    × h/0.7 (a luminosity density ∝ h), evaluated at the simulation's
+    log10(1+z) bins; σ_obs = `--obs-sigma-sfrd` (0.2 dex). Fit range
+    `--fit-range-sfrd` in **redshift**, default 0–4: the data are UV + IR to
+    z ≈ 3, UV only with uncertain dust corrections at z ≈ 3–6 and depend on
+    the faint-end integration limit at z ≳ 6; small low-resolution boxes miss
+    the star formation of unresolved haloes at high z.
   - Caveat: of the AGN parameters only the BH seed mass is varied in the
     current design. BH masses and group gas fractions depend mainly on the AGN
     coupling efficiency and heating temperature, so these targets constrain

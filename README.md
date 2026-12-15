@@ -27,7 +27,10 @@ the same emulator method as COLIBRE (Chaikin et al. 2026) / FLAMINGO
 with the GSMF (`calibrate_gsmf.py --observables`, both off by default): the
 central black-hole mass vs M200c (Marasco et al. 2021) and the halo gas
 fraction f_gas,500 vs M500c (Lovisari et al. 2015 and Giodini et al. 2009, the
-data IllustrisTNG used). Full details in [`GSMF_CALIBRATION.md`](GSMF_CALIBRATION.md).
+data IllustrisTNG used). The cosmic star-formation rate density vs redshift
+(Madau & Dickinson 2014, from each run's `SFR.txt`) is a third optional target.
+Every target has its own fit range on its x axis (`--fit-range*`). Full details
+in [`GSMF_CALIBRATION.md`](GSMF_CALIBRATION.md).
 
 ```
 design_gsmf.py  ->  setup_runs.py  ->  SWIFT  ->  run_pgalf_gsmf.sbatch  ->  measure_gsmf.py  ->  calibrate_gsmf.py
@@ -36,6 +39,8 @@ design_gsmf.py  ->  setup_runs.py  ->  SWIFT  ->  run_pgalf_gsmf.sbatch  ->  mea
                                                                      ->  measure_halos.py     ->  scan + MCMC vs obs
                                                                          (optional) M200c, M500c,
                                                                          f_gas,500, central M_BH
+                                                  SFR.txt ------------->  measure_sfrd.py
+                                                                         (optional) cosmic SFRD(z)
 ```
 
 Parameter names, ranges and log-sampling live in `gsmf_parameters.py`, shared by
@@ -70,12 +75,20 @@ OMP_NUM_THREADS=4 PYTHONPATH=. python calibrate_gsmf.py \
     --measured-dir gsmf_measured/ap_50kpc --out-dir calibration/ap_50kpc
 # -> calibration/ap_50kpc/summary.json, calibration.png, mcmc_corner.png,
 #    bestfit_mcmc_map.yml (SWIFT parameter file of the best fit, the MCMC MAP)
-# 5'. the same with the optional targets (any subset of gsmf,bh_mhalo,fgas)
+# 4c. (optional) cosmic SFRD of every run from its SFR.txt (seconds, login node is fine)
+python measure_sfrd.py --run-template "/scratch/gsmf_runs/run_{id}" \
+    --design design_gsmf/design_parameters.json --out-dir sfrd_measured
+# 5'. the same with the optional targets (any subset of gsmf,bh_mhalo,fgas,sfrd)
 OMP_NUM_THREADS=4 PYTHONPATH=. python calibrate_gsmf.py --observables gsmf,bh_mhalo,fgas \
     --design design_gsmf/design_parameters.json \
     --measured-dir gsmf_measured/ap_50kpc \
     --measured-dir-bh-mhalo halos_measured/bh_mhalo \
     --measured-dir-fgas halos_measured/fgas --out-dir calibration/all3
+# 5''. GSMF + cosmic SFRD, fitted at z = 0-4 (--fit-range-sfrd, in redshift)
+OMP_NUM_THREADS=4 PYTHONPATH=. python calibrate_gsmf.py --observables gsmf,sfrd \
+    --design design_gsmf/design_parameters.json \
+    --measured-dir gsmf_measured/ap_50kpc \
+    --measured-dir-sfrd sfrd_measured --fit-range-sfrd 0 4 --out-dir calibration/gsmf_sfrd
 ```
 
 Check `loo_rms_dex` in `summary.json` (leave-one-out error of the emulator)
@@ -284,6 +297,29 @@ bootstrap error of the median; bins with < 3 haloes are left out. Needs the
 `pgalf_swift` reader with `FoFMembers`, `subhalo_max_sink_mass` and
 `fof_rows_of_hosts`.
 
+**Stage 4c — cosmic star-formation rate density** (`measure_sfrd.py`, optional)
+
+```bash
+python measure_sfrd.py --run-template "/scratch/gsmf_runs/run_{id}" \
+    --design design_gsmf/design_parameters.json --out-dir sfrd_measured
+# SFR.txt files outside run directories: give the file template and the box
+python measure_sfrd.py --sfr-template "/data/sfr/run_{id}.txt" --box-mpc 25 \
+    --design design_gsmf/design_parameters.json --out-dir sfrd_measured
+```
+
+Reads each run's `SFR.txt` (column 7, the SFR of all gas; repeated steps after
+a restart keep their last occurrence), divides by the comoving box volume (box
+from any readable snapshot of the run, `Header/BoxSize` × the length unit, or
+`--box-mpc`; SFR unit from the `SFR.txt` header) and averages in bins of
+log10(1+z) (`--bins`, default `0:1:0.05`, z = 0–9), weighting each step by its
+length. Bins with fewer than `--min-steps` (5) steps are left out. The error
+per bin is the standard error of log10 SFRD over its steps, at least
+`--min-error` (0.01 dex); it measures step-to-step noise, not cosmic variance.
+Writes `sfrd_measured/run_<id>.yml` (relation `cosmic_star_formation_history`,
+line `mean`: 1+z vs SFRD in Msun yr⁻¹ cMpc⁻³). All redshifts are kept; the
+calibration picks its range with `--fit-range-sfrd`. A run that has not reached
+z = 0 is measured as far as it got (with a note).
+
 **Stage 5 — train the emulator and calibrate** (`calibrate_gsmf.py`)
 
 ```bash
@@ -311,7 +347,7 @@ OMP_NUM_THREADS=4 PYTHONPATH=. python calibrate_gsmf.py \
    rms(z) of the raw GP variance and k; use `gp`/`gp-scaled` only when the
    training set is large and rms(z) ≈ 1.
 
-Optional targets (`--observables`, any subset of `gsmf,bh_mhalo,fgas`;
+Optional targets (`--observables`, any subset of `gsmf,bh_mhalo,fgas,sfrd`;
 default `gsmf`): one emulator and one LOO check per observable, the penalty
 is averaged over the observables and the log-likelihood is the sum of one
 bin-normalised term per observable. Observations (`observations.py`, tables
@@ -322,6 +358,29 @@ masses, `--fgas-hse-bias`, default 1 = none, as TNG), error = fit ⊕
 `--obs-syst-fgas` (0.15 dex). The f_gas data start at M500 ≈ 2×10^13, so in a
 25 cMpc box the comparison is mostly an extrapolation. With only the spin-jet
 seed mass among the AGN parameters, these targets constrain the AGN weakly.
+`sfrd` = Madau & Dickinson (2014) eq. 15 (Salpeter → Chabrier /1.7, as
+`plot_sfh.py`; ×h/0.7) at the simulation's log10(1+z) bins, error
+`--obs-sigma-sfrd` (0.2 dex) at every redshift.
+
+Fit ranges, one per target, on that target's x axis; only bins inside are used
+to train the emulator and in the calibration:
+
+| target | option | x axis | default |
+|---|---|---|---|
+| `gsmf` | `--fit-range LO HI` | log10 M* [Msun] | 8.5 11.0 |
+| `bh_mhalo` | `--fit-range-bh-mhalo LO HI` | log10 M200c [Msun] | 11.5 13.5 |
+| `fgas` | `--fit-range-fgas LO HI` | log10 M500c [Msun] | 12.0 13.5 |
+| `sfrd` | `--fit-range-sfrd ZLO ZHI` | **redshift** z | 0 4 |
+
+Why z ≤ 4 for the SFRD by default: the observed SFRD is best known at z ≲ 3
+(UV and IR); at z ≈ 3–6 it is UV only and depends on the dust correction, and
+at z ≳ 6 on how far the UV luminosity function is integrated to faint galaxies
+(MD14 fit data stop at z ≈ 8). On the simulation side, a small low-resolution
+box misses star formation in unresolved haloes at high z, and SFR.txt shows a
+reionisation feature that depends on the SF model. Widen the range only with
+these caveats in mind. On the 40-run 50 cMpc test design the SFRD emulator has
+a leave-one-out error of 0.07 dex (GSMF: 0.12 dex); with the 6-run pilots it
+fails (it predicts a flat line), as expected for so few runs.
 
 Outputs: `summary.json` (runs used, LOO rms, best penalty point and MCMC
 16/50/84 %, in sampling space and as SWIFT values; per observable under
