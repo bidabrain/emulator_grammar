@@ -205,13 +205,28 @@ class GaussianProcessEmulator(BaseEmulator):
             yerr=self.dependent_variable_errors,
         )
 
+        # The BFGS fit below is unbounded: a line-search trial step can reach
+        # hyperparameters where the kernel matrix is not positive definite in
+        # floating point (Cholesky fails) or overflows (inf/NaN). Such a trial
+        # point gets a huge -log L (zero gradient) so the line search backs off,
+        # instead of the whole fit crashing. Fits that never reach such a point
+        # are unchanged. Seen with ~5e3-2e4 training points (CAMELS SIMBA LH,
+        # IllustrisTNG SB28 with 28 parameters).
         def negative_log_likelihood(p):
-            gaussian_process.set_parameter_vector(p)
-            return -gaussian_process.log_likelihood(self.dependent_variables)
+            try:
+                gaussian_process.set_parameter_vector(p)
+                v = -gaussian_process.log_likelihood(self.dependent_variables, quiet=True)
+            except (np.linalg.LinAlgError, ValueError):
+                return 1e25
+            return v if np.isfinite(v) else 1e25
 
         def grad_negative_log_likelihood(p):
-            gaussian_process.set_parameter_vector(p)
-            return -gaussian_process.grad_log_likelihood(self.dependent_variables)
+            try:
+                gaussian_process.set_parameter_vector(p)
+                g = -gaussian_process.grad_log_likelihood(self.dependent_variables, quiet=True)
+            except (np.linalg.LinAlgError, ValueError):
+                return np.zeros_like(p)
+            return g if np.all(np.isfinite(g)) else np.zeros_like(p)
 
         # Optimize the hyperparameter values in the emulator
         result = minimize(
