@@ -29,6 +29,12 @@ Steps (each selected observable separately, then combined)
        log10 y(log10 x, theta) with a mean model (--mean-model, default auto:
        linear with >= 12 runs, else constant) and run a leave-one-out
        cross-check (how well each run is predicted from the others).
+       The model parameters enter the GP mapped to [0, 1] with the prior box
+       (--input-scaling, default on; the abscissa log10 x is not scaled).
+       swiftemulator starts every kernel length scale at 1 in input units, so
+       on raw values a parameter with a range << 1 (e.g. Omega_b, 0.04) is
+       invisible to the kernel and the hyperparameter fit stalls (CAMELS
+       IllustrisTNG, 28 parameters: GSMF rms 0.25 -> 0.10 dex at 512 runs).
     3. Penalty scan: emulate --n-scan uniform random points in the prior box
        and score each with the capped L2 penalty of swiftemulator's
        L2PenaltyCalculator, min(((obs - model) / offset)^2, 1), averaged over
@@ -131,6 +137,7 @@ NAMES = SPEC.parameter_names
 LIMITS = np.array(SPEC.parameter_limits, dtype=float)
 LABELS = SPEC.parameter_printable_names
 PARAMETER_SET = "pilot (gsmf_parameters.SPEC)"
+SCALE_INPUTS = True     # map the parameters to [0, 1] with LIMITS before the GP (--input-scaling)
 
 
 def use_design_spec(spec_file):
@@ -176,9 +183,23 @@ def make_mean_model(kind):
     raise ValueError(kind)
 
 
+def to_unit(thetas):
+    """Parameters (n, len(NAMES)) in NAMES order -> [0, 1] over the prior box LIMITS."""
+    return (np.asarray(thetas, dtype=float) - LIMITS[:, 0]) / (LIMITS[:, 1] - LIMITS[:, 0])
+
+
 def train(params, values, mean_model):
+    """GP emulator of one observable. With SCALE_INPUTS the parameters are mapped to
+    [0, 1] first; the emulator remembers this (emu.unit_inputs) and predict() applies
+    the same map, so callers always pass parameters in sampling space."""
+    if SCALE_INPUTS:
+        mp = params.model_parameters
+        u = to_unit([[mp[r][n] for n in NAMES] for r in mp])
+        params = ModelParameters(model_parameters={r: dict(zip(NAMES, map(float, row)))
+                                                   for r, row in zip(mp, u)})
     emu = GaussianProcessEmulator(mean_model=make_mean_model(mean_model))
     emu.fit_model(model_specification=SPEC, model_parameters=params, model_values=values)
+    emu.unit_inputs = SCALE_INPUTS
     return emu
 
 
@@ -186,6 +207,8 @@ def predict(emu, logm, thetas, return_var=True, chunk=20000):
     """Emulate log10 y at the abscissae `logm` for many parameter vectors.
     thetas: (n, len(NAMES)) in NAMES order. Returns (n, len(logm)) mean [, variance]."""
     thetas = np.atleast_2d(thetas)
+    if getattr(emu, "unit_inputs", False):
+        thetas = to_unit(thetas)
     n, m = len(thetas), len(logm)
     t = np.empty((n * m, 1 + len(NAMES)), dtype=np.float64)
     t[:, 0] = np.tile(logm, n)
@@ -340,6 +363,9 @@ def main():
                    help="GP mean model. auto = linear if there are >= 2 x n_params runs, "
                         "else offset (a linear surface in 7 dimensions fitted to a few "
                         "runs extrapolates wildly in the leave-one-out check)")
+    p.add_argument("--input-scaling", action=argparse.BooleanOptionalAction, default=True,
+                   help="map the model parameters to [0, 1] with the prior box before the GP "
+                        "(default on; --no-input-scaling = raw values, as before 2026-12)")
     p.add_argument("--emu-error", choices=("loo", "gp", "gp-scaled"), default="loo",
                    help="emulator error in the likelihood: loo = constant leave-one-out rms "
                         "(default), gp = GP predictive std, gp-scaled = GP std times a "
@@ -368,7 +394,10 @@ def main():
             args.base_yml = Path(base) if base else None
     if args.base_yml is None:
         args.base_yml = Path("templet.yml")
-    print(f"parameter set: {PARAMETER_SET}, {len(NAMES)} parameters")
+    global SCALE_INPUTS
+    SCALE_INPUTS = args.input_scaling
+    print(f"parameter set: {PARAMETER_SET}, {len(NAMES)} parameters; GP inputs "
+          f"{'scaled to [0, 1]' if SCALE_INPUTS else 'raw (--no-input-scaling)'}")
     rng = np.random.default_rng(args.seed)
     out = args.out_dir
     out.mkdir(parents=True, exist_ok=True)
@@ -566,7 +595,7 @@ def main():
         "observables_used": selected, "runs_used": ids,
         "runs_missing": sorted(set().union(*(o["missing"] for o in obs.values())), key=int),
         "hubble": args.hubble, "penalty_offset_dex": args.penalty_offset,
-        "mean_model": args.mean_model, "emu_error": args.emu_error,
+        "mean_model": args.mean_model, "emu_error": args.emu_error, "input_scaling": SCALE_INPUTS,
         "normalize_bins": args.normalize_bins,
         "observables": per_obs,
         "penalty_best": {"penalty": float(pen[order[0]]),

@@ -332,7 +332,9 @@ OMP_NUM_THREADS=4 PYTHONPATH=. python calibrate_gsmf.py \
    the bins inside `--fit-range` (default log10 M* = 8.5–11.0 Msun).
 2. Trains swiftemulator's `GaussianProcessEmulator` on log10 φ(log10 M*, θ) with
    a mean model (`--mean-model auto`: linear with ≥ 12 runs, otherwise a
-   constant) and runs a leave-one-out cross-check.
+   constant) and runs a leave-one-out cross-check. The parameters enter the GP
+   mapped to [0, 1] with the prior box (`--input-scaling`, default on;
+   `--no-input-scaling` reproduces the earlier fits).
 3. Penalty scan: `--n-scan` uniform points in the prior box, capped L2 penalty
    `min(((obs − model)/offset)², 1)` against Driver+2022 (converted from H0=70
    to `--hubble`), offset `--penalty-offset` (0.2 dex).

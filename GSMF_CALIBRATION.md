@@ -416,6 +416,15 @@ PYTHONPATH=. python calibrate_gsmf.py \
   (constant). With too few points a linear surface in 7 dimensions
   extrapolates wildly: on the Zdep test (5 runs) the LOO rms was 35 dex with
   `linear` and 0.32 dex with `offset`.
+- **Input scaling (default on, `--input-scaling`):** each parameter is mapped
+  to [0, 1] with the prior box before it enters the GP (log M* is not scaled);
+  `predict` applies the same map, so callers pass sampling-space values.
+  swiftemulator starts every kernel length scale at 1 in input units, so with
+  raw values a parameter whose range is much smaller than 1 is invisible to the
+  kernel and the hyperparameter fit stalls. On CAMELS IllustrisTNG (28
+  parameters, 512 runs) this took the 1P-test rms from 0.25 to 0.10 dex (GSMF)
+  and from 0.45 to 0.22 dex (M_BH–M200c); SIMBA (6 parameters, ranges ~1) was
+  unchanged. `--no-input-scaling` restores the old behaviour.
   A **leave-one-out cross-check** (each run predicted from an emulator trained
   on the others) is written to `summary.json`; it is the main measure of
   whether the emulator can be trusted.
