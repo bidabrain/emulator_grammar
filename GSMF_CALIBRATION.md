@@ -83,7 +83,11 @@ OMP_NUM_THREADS=4 PYTHONPATH=. python calibrate_gsmf.py \
 
 The calibrated parameters (everything else fixed). They are defined in
 `gsmf_parameters.py` as named sets in `RANGES`; `design_gsmf.py --spec` picks
-one:
+one. A set for another model can instead come from a JSON file
+(`design_gsmf.py --spec-file`, format in `gsmf_parameters.load_spec_file`); it
+is copied into `design_spec.json` (names, limits, log-sampled, labels), which
+`calibrate_gsmf.py` reads. `--sampler sobol` draws the design from a scrambled
+Sobol sequence instead of the maximin Latin hypercube.
 
 | Table 2 symbol | yaml key                                             | `pilot` range | `bprime` range | sampling |
 |----------------|------------------------------------------------------|---------------|----------------|----------|

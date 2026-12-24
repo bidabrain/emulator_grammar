@@ -72,13 +72,16 @@ RANGES = {
 }
 
 
-def make_spec(ranges):
-    """ModelSpecification from {section:key: [lo, hi]} (sampling space)."""
+def make_spec(ranges, labels=None):
+    """ModelSpecification from {section:key: [lo, hi]} (sampling space).
+    Axis labels come from `labels` (e.g. a --spec-file), else _LABELS, else
+    the bare parameter name."""
     names = list(ranges)
+    labels = labels or {}
     return ModelSpecification(
         number_of_parameters=len(names),
         parameter_names=names,
-        parameter_printable_names=[_LABELS[n] for n in names],
+        parameter_printable_names=[labels.get(n, _LABELS.get(n, n)) for n in names],
         parameter_limits=[list(map(float, ranges[n])) for n in names],
     )
 
@@ -89,10 +92,43 @@ def get_spec(name):
     return make_spec(RANGES[name])
 
 
-def transforms_for(names):
+def load_spec_file(path):
+    """Read a parameter set from a JSON file (design_gsmf.py --spec-file), so a
+    new model needs no code change here. Format:
+
+        {"name": "simba4",
+         "parameters": {
+            "SIMBAFeedback:FIRE_eta_normalization":
+                {"range": [-0.6, 0.6], "log": true, "label": "$\\log_{10}\\,\\eta$"},
+            ...}}
+
+    "range" is in SAMPLING space: log10 of the SWIFT value when "log" is true.
+    "log" defaults to false, "label" to the parameter name.
+    Returns (name, ranges, log_params, labels)."""
+    import json
+    from pathlib import Path
+    d = json.loads(Path(path).read_text())
+    pars = d.get("parameters")
+    if not isinstance(pars, dict) or not pars:
+        raise ValueError(f"{path}: needs a non-empty 'parameters' object")
+    ranges, logs, labels = {}, [], {}
+    for n, v in pars.items():
+        if ":" not in n:
+            raise ValueError(f"{path}: parameter {n!r} must be 'Section:key' as in the .yml")
+        lo, hi = map(float, v["range"])
+        if not lo < hi:
+            raise ValueError(f"{path}: {n} range must have lo < hi, got {v['range']}")
+        ranges[n] = [lo, hi]
+        if v.get("log", False):
+            logs.append(n)
+        labels[n] = v.get("label", n)
+    return d.get("name", Path(path).stem), ranges, tuple(logs), labels
+
+
+def transforms_for(names, log_params=LOG_PARAMS):
     """Sampling space -> SWIFT value. Transform keys are the FULL "section:key"
     (write_parameter_files matches the full name, not the bare key)."""
-    return {n: (lambda x: 10.0 ** x) for n in names if n in LOG_PARAMS}
+    return {n: (lambda x: 10.0 ** x) for n in names if n in log_params}
 
 
 # The pilot set, as before (used when no design_spec.json is given).

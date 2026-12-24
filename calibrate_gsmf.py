@@ -146,7 +146,7 @@ def use_design_spec(spec_file):
     file existed (the 6-parameter pilots) keep the pilot set."""
     global SPEC, TRANSFORMS, NAMES, LIMITS, LABELS, PARAMETER_SET
     d = json.loads(Path(spec_file).read_text())
-    SPEC = make_spec(dict(zip(d["parameter_names"], d["parameter_limits"])))
+    SPEC = make_spec(dict(zip(d["parameter_names"], d["parameter_limits"])), d.get("labels"))
     TRANSFORMS = {n: (lambda x: 10.0 ** x) for n in d.get("log_sampled", [])}
     NAMES = SPEC.parameter_names
     LIMITS = np.array(SPEC.parameter_limits, dtype=float)

@@ -48,9 +48,16 @@ Stage 1 and Stage 5. It holds named parameter sets (`RANGES`): `pilot` (the 6
 parameters of the pilot designs, unchanged, also exported as `SPEC`) and
 `bprime` (7 parameters: + AGN coupling efficiency, narrowed f_E,min/f_E,max
 and M_seed ranges). `design_gsmf.py --spec <set>` picks one and writes it to
-`design_spec.json` in the design directory. Note: `calibrate_gsmf.py` still
-uses `SPEC` (the pilot set); reading the set from `design_spec.json` is the
-next change, needed before calibrating a `bprime` design.
+`design_spec.json` in the design directory, and `calibrate_gsmf.py` reads the
+parameter set back from there.
+
+For another subgrid model (e.g. SIMBA), define the parameter set in a JSON file
+instead of editing `gsmf_parameters.py`: `design_gsmf.py --spec-file my_spec.json`
+(names as `Section:key` of the .yml, ranges in sampling space, `"log": true` for
+log-sampled parameters, optional axis labels; format in
+`gsmf_parameters.load_spec_file`). `--sampler sobol` replaces the Latin
+hypercube with a scrambled Sobol sequence (use a power of 2 for `--n`; extend a
+design with `--skip`/`--first-id`).
 
 ### Quick start on the grammar cluster
 
