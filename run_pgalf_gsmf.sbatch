@@ -8,7 +8,8 @@
 # Output: $PGALF_OUT/run_<id><SUFFIX>/ (FoF_Data/FoF.NNNNN/...), which is what
 # measure_gsmf.py --root-template "$PGALF_OUT/run_{id}<SUFFIX>" expects.
 # Needs pgalf_swift >= 6921243 (Find_Near fix). The snapshot used is the last
-# flamingo_XXXX.hdf5 in the run directory; check it is z=0 before Stage 4.
+# flamingo_XXXX.hdf5 in the run directory (SNAP=<n> to choose another, e.g. a z>0
+# snapshot); check its redshift before Stage 4.
 # STAGES (default all) is passed to run_pgalf.sh -S, e.g. STAGES=gfind,galcenter
 # to redo the subhalo finding on existing NewDD/FoF output. Inside
 # sbatch --export=... sbatch splits at commas, so write STAGES=gfind:galcenter
@@ -42,7 +43,7 @@ export LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}:/home/dbi224/local/omp5/fftw3/lib:/h
 RUN=run_${SLURM_ARRAY_TASK_ID}${SUFFIX}
 SIM=$RUNS_DIR/$RUN
 OUT=$PGALF_OUT/$RUN
-SNAP=$(ls -f "$SIM" | grep -E "^${PREFIX}_[0-9]{4}\.hdf5$" | sort | tail -1 | sed -E "s/^${PREFIX}_0*([0-9]+)\.hdf5$/\1/")
+SNAP=${SNAP:-$(ls -f "$SIM" | grep -E "^${PREFIX}_[0-9]{4}\.hdf5$" | sort | tail -1 | sed -E "s/^${PREFIX}_0*([0-9]+)\.hdf5$/\1/")}
 [ -n "$SNAP" ] || { echo "no ${PREFIX}_XXXX.hdf5 in $SIM"; exit 1; }
 
 echo "run=$RUN  sim=$SIM  out=$OUT  snapshot=$SNAP"
