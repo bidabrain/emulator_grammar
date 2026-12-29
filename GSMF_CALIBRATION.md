@@ -457,6 +457,17 @@ PYTHONPATH=. python calibrate_gsmf.py \
   corrected for it (and in 8.5–11.0 the effect is < 0.005 dex). Revisit this
   if the target is switched to the Table 6 binned values or the fit range is
   extended above 10^11.1.
+- **Calibrating at z > 0 (`--gsmf-obs leja2020 --gsmf-redshift Z`):** for
+  design runs measured at a z > 0 snapshot (Stage 4 `--snapshot` = that
+  snapshot), the GSMF target is the Leja+2020 (ApJ 893, 111) continuity model
+  at redshift Z (0.2–3): two Schechter functions with a common M*, whose
+  log φ1, log φ2 and log M* are quadratic in z through their values at
+  z = 0.2, 1.6, 3.0 (Appendix B code, median parameters); α1 = −0.28,
+  α2 = −1.48. Chabrier IMF, published for H0 = 69.7 and converted with
+  `--hubble` as above; `--driver-renorm` is not used. At z ≈ 2 the data are
+  mass-complete above log M* ≈ 9.7 (their Table 1); the model describes the
+  counts ~0.2–0.3 dex below that, so `--fit-range` 8.5–… extrapolates it at
+  the low-mass end. `--obs-sigma` is still the flat target error.
 - **Optional targets (`--observables`):** any subset of `gsmf`, `bh_mhalo`,
   `fgas` (default `gsmf`; the halo targets need Stage 4b and
   `--measured-dir-bh-mhalo` / `--measured-dir-fgas`). Each observable gets its

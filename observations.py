@@ -7,7 +7,9 @@ x, y : log10 values on the grid the emulator is compared on (bins without
        data are dropped), sigma : 1-sigma uncertainty of y [dex].
 
     gsmf      Driver+2022 GAMA DR4 GSMF (Table 7 double-Schechter fit,
-              +0.0807 dex), log phi [Mpc^-3 dex^-1] vs log M* [Msun]
+              +0.0807 dex), log phi [Mpc^-3 dex^-1] vs log M* [Msun];
+              or (obs="leja2020") the Leja+2020 continuity model at any
+              0.2 <= z <= 3 (for calibrating at z > 0)
     bh_mhalo  Marasco+2021 Table 1 (55 galaxies with dynamical BH masses,
               M200c), median log M_BH in bins of log M200c
     fgas      the IllustrisTNG data (Pillepich+2018a Fig. 4): Lovisari+2015
@@ -59,8 +61,62 @@ def driver2022_logphi(logm, hubble, renorm_dex=DRIVER2022_RENORM_DEX):
     return np.log10(phi) + 3.0 * np.log10(hubble / h70) + renorm_dex  # phi ~ h^3
 
 
-def gsmf_target(grid, hubble, sigma, renorm_dex=DRIVER2022_RENORM_DEX):
-    return grid, driver2022_logphi(grid, hubble, renorm_dex), np.full(len(grid), float(sigma))
+# Leja et al. 2020 (ApJ 893, 111), "continuity model" of the total SMF, 0.2 < z < 3:
+# median parameters from their Appendix B code. Chabrier IMF, H0 = 69.7.
+# log phi1, log phi2 and log M* are given at the anchor redshifts z = 0.2, 1.6, 3.0
+# and evolve as a quadratic in z through the three anchors; alpha1, alpha2 are
+# redshift-independent. Both Schechter components share M*.
+LEJA2020_H = 0.697
+LEJA2020_ANCHOR_Z = (0.2, 1.6, 3.0)
+LEJA2020 = {"logphi1": (-2.44, -3.08, -4.14), "logphi2": (-2.89, -3.29, -3.51),
+            "logmstar": (10.79, 10.88, 10.84), "alpha1": -0.28, "alpha2": -1.48}
+
+
+def _leja2020_param_at_z(y, z):
+    """Quadratic in z through the three anchor values (Leja+20 eq. 17, App. B)."""
+    z1, z2, z3 = LEJA2020_ANCHOR_Z
+    y1, y2, y3 = y
+    return (y1 * (z - z2) * (z - z3) / ((z1 - z2) * (z1 - z3))
+            + y2 * (z - z1) * (z - z3) / ((z2 - z1) * (z2 - z3))
+            + y3 * (z - z1) * (z - z2) / ((z3 - z1) * (z3 - z2)))
+
+
+def leja2020_logphi(logm, z, hubble):
+    """log10 phi [Mpc^-3 dex^-1] of the Leja+2020 continuity model at redshift z
+    and log10 M* [Msun], both for the simulation h (published for H0=69.7).
+    Valid for 0.2 <= z <= 3; at z ~ 2 it is mass-complete above log M* ~ 9.7
+    (their Table 1) and describes the counts ~0.2-0.3 dex below that."""
+    if not 0.2 <= z <= 3.0:
+        raise ValueError(f"Leja+2020 continuity model covers 0.2 <= z <= 3, not z = {z}")
+    logm = np.asarray(logm, dtype=float)
+    logm_l = logm + 2.0 * np.log10(hubble / LEJA2020_H)        # M ~ h^-2
+    lms = _leja2020_param_at_z(LEJA2020["logmstar"], z)
+    phi = 0.0
+    for k in ("1", "2"):
+        lphi = _leja2020_param_at_z(LEJA2020["logphi" + k], z)
+        alpha = LEJA2020["alpha" + k]
+        phi = phi + (10.0 ** lphi * np.log(10.0) * 10.0 ** ((logm_l - lms) * (alpha + 1))
+                     * np.exp(-10.0 ** (logm_l - lms)))
+    return np.log10(phi) + 3.0 * np.log10(hubble / LEJA2020_H)  # phi ~ h^3
+
+
+GSMF_OBS = {"driver2022": "Driver+2022", "leja2020": "Leja+2020"}
+
+
+def gsmf_logphi(logm, hubble, obs="driver2022", redshift=0.0, renorm_dex=DRIVER2022_RENORM_DEX):
+    """The GSMF target curve: Driver+2022 (z ~ 0; renorm_dex applies) or the
+    Leja+2020 continuity model at `redshift`."""
+    if obs == "driver2022":
+        return driver2022_logphi(logm, hubble, renorm_dex)
+    if obs == "leja2020":
+        return leja2020_logphi(logm, redshift, hubble)
+    raise ValueError(f"unknown GSMF observation {obs!r} (choose from {', '.join(GSMF_OBS)})")
+
+
+def gsmf_target(grid, hubble, sigma, renorm_dex=DRIVER2022_RENORM_DEX, obs="driver2022",
+                redshift=0.0):
+    return (grid, gsmf_logphi(grid, hubble, obs, redshift, renorm_dex),
+            np.full(len(grid), float(sigma)))
 
 
 # ---------------------------------------------------------------- M_BH - M200c

@@ -60,6 +60,9 @@ Observations (observations.py; tables in obs_data/)
               to z=0 x1.039, their Section 6; COLIBRE uses it). The fit is
               already corrected for Eddington bias, so no scatter is added to
               the simulated M*. sigma_obs = --obs-sigma (0.1 dex) everywhere.
+              --gsmf-obs leja2020 --gsmf-redshift Z instead: the Leja+2020
+              continuity model (Chabrier, 0.2 <= z <= 3) at redshift Z, for
+              design runs measured at a z > 0 snapshot (--driver-renorm unused).
     bh_mhalo  Marasco+2021 Table 1, median log M_BH in the simulation's M200c
               bins (>= 3 galaxies); sigma_obs = bootstrap error of the median
               (+) --obs-syst-bh-mhalo (0.3 dex: dynamical BH samples favour
@@ -322,6 +325,12 @@ def main():
     p.add_argument("--driver-renorm", type=float, default=DRIVER2022_RENORM_DEX,
                    help="gsmf: dex added to Driver+2022 phi for the SDSS renormalisation and "
                         "evolution to z=0 (their Section 6); 0 = raw Table 7 fit")
+    p.add_argument("--gsmf-obs", choices=sorted(observations.GSMF_OBS), default="driver2022",
+                   help="gsmf: observed GSMF: driver2022 (z~0, default) or leja2020 "
+                        "(continuity model at --gsmf-redshift)")
+    p.add_argument("--gsmf-redshift", type=float, default=None,
+                   help="gsmf: redshift of the measured snapshot; required for --gsmf-obs "
+                        "leja2020 (0.2-3)")
     p.add_argument("--obs-sigma", type=float, default=0.1,
                    help="gsmf: observational + systematic uncertainty in log10 phi [dex]")
     # bh_mhalo
@@ -396,6 +405,11 @@ def main():
         args.base_yml = Path("templet.yml")
     global SCALE_INPUTS
     SCALE_INPUTS = args.input_scaling
+    if args.gsmf_obs == "leja2020":
+        if args.gsmf_redshift is None or not 0.2 <= args.gsmf_redshift <= 3.0:
+            raise SystemExit("--gsmf-obs leja2020 needs --gsmf-redshift in [0.2, 3] "
+                             "(the redshift of the measured snapshot)")
+        OBSERVABLES["gsmf"]["obs"] = f"Leja+2020 (z={args.gsmf_redshift:g})"
     print(f"parameter set: {PARAMETER_SET}, {len(NAMES)} parameters; GP inputs "
           f"{'scaled to [0, 1]' if SCALE_INPUTS else 'raw (--no-input-scaling)'}")
     rng = np.random.default_rng(args.seed)
@@ -458,8 +472,9 @@ def main():
         lo, hi = o["range"]
         if name == "gsmf":
             grid = np.arange(lo, hi + 1e-9, args.grid_step)
-            o["x"], o["y"], o["sigma"] = observations.gsmf_target(grid, args.hubble, args.obs_sigma,
-                                                                  args.driver_renorm)
+            o["x"], o["y"], o["sigma"] = observations.gsmf_target(
+                grid, args.hubble, args.obs_sigma, args.driver_renorm,
+                obs=args.gsmf_obs, redshift=args.gsmf_redshift or 0.0)
             continue
         centres = np.unique(np.round(np.concatenate([c["independent"] for c in o["clipped"].values()]), 4))
         width = float(np.median(np.diff(centres))) if len(centres) > 1 else 0.25
@@ -614,7 +629,8 @@ def main():
         g = per_obs["gsmf"]
         summary.update({
             "measured_dir": g["measured_dir"], "fit_range_log10Msun": g["fit_range"],
-            "obs": "Driver+2022", "driver_renorm_dex": args.driver_renorm,
+            "obs": OBSERVABLES["gsmf"]["obs"], "gsmf_redshift": args.gsmf_redshift,
+            "driver_renorm_dex": args.driver_renorm if args.gsmf_obs == "driver2022" else None,
             "obs_sigma_dex": args.obs_sigma, "loo_rms_dex": g["loo_rms_dex"],
             "n_bins_gsmf": g["n_bins"], "gp_variance_check": g["gp_variance_check"]})
         summary["penalty_best"]["rms_vs_obs_dex"] = g["rms_vs_obs_dex_penalty_best"]
@@ -642,7 +658,8 @@ def main():
         """Observations to draw: a smooth curve where there is one, else the points."""
         if name == "gsmf":
             xf = np.linspace(7.5, 12.0, 200)
-            return xf, driver2022_logphi(xf, args.hubble, args.driver_renorm)
+            return xf, observations.gsmf_logphi(xf, args.hubble, args.gsmf_obs,
+                                                args.gsmf_redshift or 0.0, args.driver_renorm)
         if name == "sfrd":
             xf = np.linspace(0.0, 1.0, 200)
             return xf, observations.sfrd_target(xf, args.hubble)[1]
